@@ -1,0 +1,12 @@
+{
+  "name": "go-easy",
+  "version": "1.0.0",
+  "description": "Real-time ride-hailing platform: passenger + driver web apps with live maps, tracking, fare estimation and trip management",
+  "main": "server.js",
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node server.js" },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  }
+}

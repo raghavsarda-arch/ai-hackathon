@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go Easy — Passenger & Driver side by side</title>
+<style>
+body{margin:0;font:15px system-ui,sans-serif;background:#0f1218;color:#eef0f4}
+h1{font-size:18px;margin:0;padding:14px 20px}
+.how{padding:0 20px 12px;color:#9aa3b2;font-size:13px;max-width:1000px}
+.wrap{display:flex;gap:24px;justify-content:center;flex-wrap:wrap;padding:0 16px 24px}
+.col{text-align:center}
+.col>b{display:block;margin-bottom:8px}
+.phone{width:400px;height:780px;max-height:84vh;border:6px solid #2a2f3a;border-radius:28px;background:#fff;overflow:hidden;position:relative;display:flex;flex-direction:column;text-align:left}
+iframe{border:0;width:100%;flex:1;min-height:0;background:#fff}
+.bar{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#0b6b3a;color:#fff;font-weight:700}
+.bar button{background:rgba(255,255,255,.18);color:#fff;border:0;border-radius:10px;padding:6px 10px;cursor:pointer;font:inherit}
+.gal{flex:1;overflow:auto;background:#eef0f4;color:#12151c;padding:12px}
+.gal h2{margin:2px 0 4px;font-size:18px}.gal p{margin:0 0 10px;color:#6b7280;font-size:13px}
+.card{display:flex;gap:12px;align-items:center;background:#fff;border:1px solid #e4e7ec;border-radius:16px;padding:12px;margin-bottom:10px;cursor:pointer}
+.card:hover{border-color:#14a85a}
+.card.ring{border-color:#d92d20;box-shadow:0 0 0 3px rgba(217,45,32,.18);animation:pl 1s infinite}
+@keyframes pl{50%{box-shadow:0 0 0 7px rgba(217,45,32,.05)}}
+.av{width:54px;height:54px;border-radius:50%;background:#dcfae6;display:grid;place-items:center;font-size:30px;flex:none}
+.card.w .av{background:#fce7f3}
+.nm{font-weight:700}.sub{font-size:12.5px;color:#6b7280}
+.tag{display:inline-block;font-size:11.5px;padding:1px 8px;border-radius:99px;background:#f3f5f8;border:1px solid #e4e7ec;margin-right:4px}
+.tag.w{background:#fce7f3;border-color:#fbcfe8;color:#9d174d}.tag.ok{background:#dcfae6;color:#067647;border-color:#abefc6}.tag.bad{background:#fee4e2;color:#b42318;border-color:#fecdca}.tag.warn{background:#fef0c7;color:#93370d;border-color:#fedf89}
+.banner{background:#fee4e2;color:#b42318;border-radius:12px;padding:10px 12px;margin-bottom:10px;font-weight:600;font-size:13.5px}
+</style>
+</head>
+<body>
+<h1>🚖 Go Easy — live demo of both sides</h1>
+<div class="how">1) <b>Passenger</b> (left): pick any passenger profile, then <b>Where to?</b> → pick places anywhere in India (e.g. MG Road → Indiranagar) → choose any vehicle (even <b>Auto for Women</b>) → <b>Book</b>. 2) <b>Drivers</b> (right): the matching driver profile opens automatically with a ride request — or tap any profile yourself to see that driver's complete app. 3) <b>Accept</b>, then follow the steps. Each passenger has their own ride OTP, shown on their profile card and in the ride screen. Keep the driver's screen open while a trip is running.</div>
+<div class="wrap">
+  <div class="col"><b>👤 Passenger</b><div class="phone" id="pp"></div></div>
+  <div class="col"><b>🚗 Drivers</b><div class="phone" id="dp"></div></div>
+</div>
+<script>
+const dp = document.getElementById('dp');
+let drivers = [], VEH = {}, current = null, autoFor = new Set();
+const tenure = (t) => { const d = Math.floor((Date.now() - t) / 864e5); return d >= 365 ? (d / 365).toFixed(1) + ' yrs' : d >= 30 ? Math.floor(d / 30) + ' mo' : d + ' days'; };
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function gallery() {
+  const offered = drivers.filter((d) => d.offerRide), old = dp.querySelector('.gal'), top = old ? old.scrollTop : 0;
+  dp.innerHTML = `<div class="bar">🚗 Driver profiles</div><div class="gal"><h2>Choose a driver</h2><p>Tap a profile to open that driver's full app: profile, stats, earnings, feedback and settings.</p>
+    ${offered.length ? `<div class="banner">🔔 Ride request for ${esc(VEH[drivers.find((d) => d.offerRide).vehicle.type]?.label || 'a vehicle')} — open a highlighted driver to accept</div>` : ''}
+    ${drivers.map((d) => `<div class="card ${d.offerRide ? 'ring' : ''} ${d.gender === 'female' ? 'w' : ''}" data-k="${d.key}"><div class="av">${d.avatar}</div><div style="flex:1;min-width:0">
+      <div class="nm">${esc(d.name)} ${d.offerRide ? '<span class="tag bad">🔔 Ride request</span>' : d.busy ? '<span class="tag warn">On trip</span>' : '<span class="tag ok">● Online</span>'}</div>
+      <div class="sub">${VEH[d.vehicle.type]?.icon || ''} ${esc(VEH[d.vehicle.type]?.label || d.vehicle.type)} · ${esc(d.vehicle.model)} · ${esc(d.vehicle.plate)}</div>
+      <div class="sub">★ ${d.rating ?? '—'} · ${d.trips} trips · ${tenure(d.joinedAt)} with Go Easy ${d.gender === 'female' ? '<span class="tag w">Women driver</span>' : ''}</div></div></div>`).join('')}</div>`;
+  dp.querySelectorAll('.card').forEach((c) => c.onclick = () => open(c.dataset.k));
+  dp.querySelector('.gal').scrollTop = top;
+}
+function open(k) {
+  current = k; const d = drivers.find((x) => x.key === k);
+  dp.innerHTML = `<div class="bar"><button id="bk">← All drivers</button><span>${d ? d.avatar + ' ' + esc(d.name) : ''}</span></div><iframe src="/?demo=driver&driver=${encodeURIComponent(k)}"></iframe>`;
+  document.getElementById('bk').onclick = () => { current = null; gallery(); };
+}
+async function poll() {
+  try {
+    const j = await (await fetch('/api/demo/drivers')).json();
+    drivers = j.drivers; VEH = j.vehicles;
+    const cur = drivers.find((d) => d.key === current), off = drivers.find((d) => d.offerRide && !autoFor.has(d.offerRide));
+    if (off && (!cur || (!cur.offerRide && !cur.busy))) { autoFor.add(off.offerRide); open(off.key); }
+    else if (!current) gallery();
+  } catch (e) {}
+}
+poll(); setInterval(poll, 2000);
+const pp = document.getElementById('pp');
+let pax = [], pcur = null;
+function pgallery() {
+  const old = pp.querySelector('.gal'), top = old ? old.scrollTop : 0;
+  pp.innerHTML = `<div class="bar">👤 Passenger profiles</div><div class="gal"><h2>Choose a passenger</h2><p>Tap a profile to open that passenger's app and book a ride. Each one starts in a different city.</p>
+    ${pax.map((p) => `<div class="card ${p.gender === 'female' ? 'w' : ''}" data-k="${p.key}"><div class="av">${p.avatar}</div><div style="flex:1;min-width:0">
+      <div class="nm">${esc(p.name)} ${p.rideStatus ? `<span class="tag warn">Ride: ${esc(p.rideStatus.replace('_', ' '))}</span>` : ''}</div>
+      <div class="sub">📍 ${esc(p.home)}</div>
+      <div class="sub">★ ${p.rating ?? '—'} · ${p.trips} trips · ${tenure(p.joinedAt)} · 📞 ${esc(p.phone)}</div>
+      <div class="sub">Ride OTP <b>${esc(p.otp)}</b></div></div></div>`).join('')}</div>`;
+  pp.querySelectorAll('.card').forEach((c) => c.onclick = () => popen(c.dataset.k));
+  pp.querySelector('.gal').scrollTop = top;
+}
+function popen(k) {
+  pcur = k; const p = pax.find((x) => x.key === k);
+  pp.innerHTML = `<div class="bar"><button id="pbk">← All passengers</button><span>${p ? p.avatar + ' ' + esc(p.name) : ''}</span></div><iframe src="/?demo=passenger&passenger=${encodeURIComponent(k)}"></iframe>`;
+  document.getElementById('pbk').onclick = () => { pcur = null; pgallery(); };
+}
+async function ppoll() { try { pax = (await (await fetch('/api/demo/passengers')).json()).passengers; if (!pcur) pgallery(); } catch (e) {} }
+ppoll(); setInterval(ppoll, 2000);
+</script>
+</body>
+</html>

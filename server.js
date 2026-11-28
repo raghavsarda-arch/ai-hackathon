@@ -467,4 +467,5 @@ io.on('connection', (socket) => {
 });
 setInterval(broadcastDrivers, 5000);
 
-server.listen(PORT, () => console.log(`Go Easy running at http://localhost:${PORT}`));
+if (require.main === module) server.listen(PORT, () => console.log(`Go Easy running at http://localhost:${PORT}`));
+module.exports = app; // lets serverless hosts (Vercel) import the Express app

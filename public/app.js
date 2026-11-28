@@ -31,28 +31,53 @@ const reverse = async (lat, lng) => { try { const j = await (await fetch(`https:
 // Type-ahead place search (Photon/OpenStreetMap, built for autocomplete), India only, ranked around `ref`
 // (the pickup point, or the user's own location) like Google Maps / Uber.
 const dedupe = (a) => a.filter((x, i) => x && a.indexOf(x) === i);
-async function geocode(q, ref) {
-  ref = ref || (typeof P !== 'undefined' && (P.stops[0].lat != null ? P.stops[0] : P.cur)) || null;
-  const bias = ref ? `&lat=${ref.lat}&lon=${ref.lng}&location_bias_scale=0.5` : '';
-  let out = [];
-  try {
-    const j = await (await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=15&lang=en&bbox=68,6,98,36${bias}`)).json();
-    out = (j.features || []).filter((f) => !f.properties.countrycode || f.properties.countrycode === 'IN').map((f) => {
-      const p = f.properties, [lng, lat] = f.geometry.coordinates;
-      const street = p.street ? (p.housenumber ? p.housenumber + ' ' : '') + p.street : null;
-      const head = p.name || street || p.district || p.city;
-      const parts = dedupe([head, p.name && street ? street : null, p.district || p.locality, p.city || p.county, p.state]);
-      return { label: parts.slice(0, 3).join(', '), full: dedupe([...parts, p.postcode]).join(', '), lat, lng, kind: p.osm_value };
-    });
-  } catch {}
-  if (!out.length) { // fallback: Nominatim
-    const vb = ref ? `&viewbox=${ref.lng - 0.6},${ref.lat + 0.6},${ref.lng + 0.6},${ref.lat - 0.6}` : '';
-    const j = await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=10&countrycodes=in&addressdetails=1' + vb + '&q=' + encodeURIComponent(q))).json();
-    out = j.map((x) => ({ label: x.display_name.split(',').slice(0, 3).join(','), full: x.display_name, lat: +x.lat, lng: +x.lon }));
+// City name of a point (cached), so searches can also be tried as "<place> <city>".
+const cityCache = {};
+async function cityFor(ref) {
+  if (!ref) return '';
+  if (ref.city) return ref.city;
+  const k = ref.lat.toFixed(1) + ',' + ref.lng.toFixed(1);
+  if (cityCache[k] === undefined) {
+    cityCache[k] = '';
+    try { const j = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&addressdetails=1&lat=${ref.lat}&lon=${ref.lng}`)).json(); const a = j.address || {}; cityCache[k] = a.city || a.town || a.state_district || a.county || ''; } catch {}
   }
+  return cityCache[k];
+}
+const toPlace = (p, lat, lng) => {
+  const street = p.street ? (p.housenumber ? p.housenumber + ' ' : '') + p.street : null;
+  const head = p.name || street || p.district || p.city;
+  const parts = dedupe([head, p.name && street ? street : null, p.district || p.locality, p.city || p.county, p.state]);
+  return { label: parts.slice(0, 3).join(', '), full: dedupe([...parts, p.postcode]).join(', '), lat, lng };
+};
+async function geocode(q, ref) {
+  ref = ref || (typeof P !== 'undefined' && (P.stops[0].lat != null ? P.stops[0] : P.cur)) || { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
+  const city = await cityFor(ref), bias = ref ? `&lat=${ref.lat}&lon=${ref.lng}&location_bias_scale=0.5` : '';
+  const photon = async (qq) => { try { const j = await (await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(qq)}&limit=15&lang=en&bbox=68,6,98,36${bias}`)).json(); return (j.features || []).filter((f) => !f.properties.countrycode || f.properties.countrycode === 'IN').map((f) => toPlace(f.properties, f.geometry.coordinates[1], f.geometry.coordinates[0])); } catch { return []; } };
+  const nominatim = async (qq) => { try { const vb = ref ? `&viewbox=${ref.lng - 0.5},${ref.lat + 0.5},${ref.lng + 0.5},${ref.lat - 0.5}` : ''; const j = await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=10&countrycodes=in&addressdetails=1' + vb + '&q=' + encodeURIComponent(qq))).json(); return j.map((x) => ({ label: x.display_name.split(',').slice(0, 3).join(','), full: x.display_name, lat: +x.lat, lng: +x.lon })); } catch { return []; } };
+  const withCity = city && !q.toLowerCase().includes(city.toLowerCase()) ? q + ' ' + city : null;
+  // Try the text as typed AND "<text> <city>" so local places in the user's city come first, like Uber/Rapido.
+  let out = (await Promise.all([photon(q), withCity ? photon(withCity) : []])).flat();
+  if (out.length < 4) out = out.concat(await nominatim(withCity || q)); // sparse results: also ask Nominatim
+  if (out.length < 2) { const w = q.trim().split(/\s+/); if (w.length > 1) out = out.concat(await photon(w.slice(0, -1).join(' ') + (city ? ' ' + city : ''))); } // loosen: drop the last word
   if (ref) { out.forEach((o) => { o.km = haversine(ref, o); }); out.sort((a, b) => a.km - b.km); }
   const seen = new Set();
   return out.filter((o) => { const k = o.label + o.lat.toFixed(3); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
+}
+// Drop-a-pin: lets the user mark any spot (their own building/house) exactly, even when no map database lists it.
+function pickOnMap(i) {
+  const ref = P.stops[i].lat != null ? P.stops[i] : i === 0 ? P.cur : (P.stops[0].lat != null ? P.stops[0] : P.cur);
+  const c = ref ? [ref.lat, ref.lng] : DEFAULT_CENTER;
+  ROOT.innerHTML = `<div class="top"><div class="row"><button id="bk" style="background:none;border:0;color:#fff;font-size:22px;padding:0">←</button><div class="logo" style="font-size:18px">Choose on map</div><span></span></div></div>
+    <div class="mapbox" id="mb" style="height:58vh"><div class="mappin">📍</div></div>
+    <div class="sheet"><p class="small muted" style="margin:0 0 4px">Move the map so the pin is exactly on your ${i === 0 ? 'pickup' : 'drop'} spot, then name it.</p>
+    <input id="pl" placeholder="Name this place (e.g. LV Twins Apartments)"><button class="btn" id="cf">Confirm location</button></div>`;
+  placeMap($('#mb')); clearMap(); map.setView(c, 17);
+  let t; const upd = async () => { const p = map.getCenter(); const lb = await reverse(p.lat, p.lng); if (!$('#pl').dataset.edited) $('#pl').value = lb; };
+  const h = () => { clearTimeout(t); t = setTimeout(upd, 500); };
+  $('#pl').oninput = () => { $('#pl').dataset.edited = '1'; };
+  map.on('moveend', h); h();
+  $('#bk').onclick = () => { map.off('moveend', h); passengerWhere(); };
+  $('#cf').onclick = () => { map.off('moveend', h); const p = map.getCenter(); P.stops[i] = { label: ($('#pl').value || 'Selected location').trim(), lat: p.lat, lng: p.lng }; passengerWhere(); };
 }
 
 /* ---------- map (single instance moved between screens) ---------- */
@@ -208,7 +233,9 @@ function passengerWhere() {
     sug.innerHTML = '';
     const items = [...(i === 0 && P.cur ? [{ ...P.cur, label: P.cur.label, tag: '📍 Current location' }] : []), ...P.recents.map((r) => ({ ...r, tag: '🕘 Recent' }))];
     items.forEach((p) => addItem(i, p, p.tag));
+    addMapItem(i);
   };
+  const addMapItem = (i) => { const d = document.createElement('div'); d.className = 'place'; d.innerHTML = `<div class="pi">🗺️</div><div><b>Choose on map</b><div class="small muted">Can't find your building? Drop a pin on the exact spot</div></div>`; d.onclick = () => pickOnMap(i); sug.appendChild(d); };
   const addItem = (i, p, tag) => { const d = document.createElement('div'); d.className = 'place'; d.innerHTML = `<div class="pi">${tag ? tag.split(' ')[0] : '📍'}${p.km != null ? `<div style="font-size:10px;margin-top:2px" class="muted">${p.km < 10 ? p.km.toFixed(1) : Math.round(p.km)} km</div>` : ''}</div><div><b>${esc(p.label.split(',')[0])}</b><div class="small muted">${esc((p.full || p.label).split(',').slice(1).join(',').trim() || p.label)}</div></div>`; d.onclick = () => pickFor(i, p); sug.appendChild(d); };
   ROOT.querySelectorAll('input[data-i]').forEach((inp) => {
     const i = +inp.dataset.i;
@@ -216,7 +243,7 @@ function passengerWhere() {
     inp.oninput = () => {
       P.stops[i] = { label: inp.value, lat: null, lng: null }; $('#go').disabled = true; clearTimeout(t);
       if (inp.value.trim().length < 2) return showDefaults(i);
-      t = setTimeout(async () => { try { const q = inp.value, res = await geocode(q, i === 0 ? P.cur : (P.stops[0].lat != null ? P.stops[0] : P.cur)); if (q !== inp.value) return; sug.innerHTML = ''; res.forEach((p) => addItem(i, p)); if (!res.length) sug.innerHTML = '<p class="muted small">No matching locations</p>'; } catch { sug.innerHTML = '<p class="muted small">Search unavailable — try again</p>'; } }, 250);
+      t = setTimeout(async () => { try { const q = inp.value, res = await geocode(q, i === 0 ? P.cur : (P.stops[0].lat != null ? P.stops[0] : P.cur)); if (q !== inp.value) return; sug.innerHTML = ''; res.forEach((p) => addItem(i, p)); if (!res.length) sug.innerHTML = '<p class="muted small">No matching places found. You can mark it on the map:</p>'; addMapItem(i); } catch { sug.innerHTML = '<p class="muted small">Search unavailable — try again</p>'; } }, 250);
     };
   });
   const emptyIdx = P.stops.findIndex((s) => s.lat == null); const f = ROOT.querySelector(`input[data-i="${emptyIdx < 0 ? 0 : emptyIdx}"]`); if (f && emptyIdx >= 0) f.focus();

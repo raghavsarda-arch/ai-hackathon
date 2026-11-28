@@ -72,16 +72,23 @@ async function route(points) {
   let km = 0; for (let i = 1; i < points.length; i++) km += haversine(points[i - 1], points[i]) * 1.3;
   return { km, min: (km / 25) * 60, geometry: points.map((p) => [p.lat, p.lng]), source: 'estimate' };
 }
+const istHour = () => Number(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', hour12: false })) % 24;
+// Realistic average door-to-door speed in Indian city traffic (slower in rush hour; two-wheelers filter through faster).
+function cityKmh(type) {
+  const h = istHour(), peak = (h >= 8 && h < 11) || (h >= 17 && h < 21), night = h >= 23 || h < 5;
+  const base = peak ? 12 : night ? 22 : 18;
+  return +(base * ({ bike: 1.25, scooty: 1.2, cab_xl: 0.95 }[type] || 1)).toFixed(1);
+}
 function surgeFactor() {
   const open = Object.values(db.rides).filter((r) => r.status === 'requested').length;
   const online = [...driverState.values()].filter((d) => d.online).length;
-  const hour = new Date().getHours();
+  const hour = istHour();
   const peak = (hour >= 8 && hour <= 10) || (hour >= 17 && hour <= 20) ? 0.1 : 0;
   const demand = Math.max(0, open / Math.max(1, online) - 1) * 0.25;
   return +Math.min(2.5, 1 + peak + demand).toFixed(2);
 }
-function quoteFor(type, km, min, surge) {
-  const v = VEHICLES[type];
+function quoteFor(type, km, _min, surge) {
+  const v = VEHICLES[type], min = (km / cityKmh(type)) * 60;
   const ref = v.base + v.perKm * km + v.perMin * min;
   const bench = {}; let sum = 0;
   for (const [n, m] of Object.entries(BENCH)) { bench[n] = Math.round(ref * m * surge); sum += ref * m; }
@@ -245,7 +252,7 @@ app.post('/api/fare', auth, async (req, res) => {
   const r = await route(pts);
   const surge = surgeFactor(), fares = {};
   for (const t in VEHICLES) { const q = quoteFor(t, r.km, r.min, surge); fares[t] = { ...VEHICLES[t], fare: q.fare }; }
-  res.json({ km: +r.km.toFixed(1), min: Math.round(r.min), geometry: r.geometry, surge, fares, source: r.source });
+  res.json({ km: +r.km.toFixed(1), min: Math.round((r.km / cityKmh('car_nonac')) * 60), geometry: r.geometry, surge, fares, source: r.source });
 });
 
 /* ---------- trip lifecycle ----------
@@ -317,7 +324,7 @@ app.post('/api/rides', auth, needRole('passenger'), async (req, res) => {
   const pts = stops.map(cleanPt), rt = await route(pts), surge = surgeFactor();
   const ride = {
     id: id(), passengerId: req.user.id, driverId: null, status: 'requested', stops: pts, vehicleType,
-    km: +rt.km.toFixed(1), min: Math.round(rt.min), geometry: rt.geometry, surge, fare: quoteFor(vehicleType, rt.km, rt.min, surge).fare,
+    km: +rt.km.toFixed(1), kmh: cityKmh(vehicleType), min: Math.round((rt.km / cityKmh(vehicleType)) * 60), geometry: rt.geometry, surge, fare: quoteFor(vehicleType, rt.km, rt.min, surge).fare,
     payment: payment === 'online' ? 'online' : 'cash', otp: req.user.otp, createdAt: Date.now(), paid: false,
   };
   db.rides[ride.id] = ride; save();
@@ -368,15 +375,19 @@ const getRide = (req, res) => { const r = db.rides[req.params.id]; if (!r) res.s
 const ownDriver = (r, req, res, states) => { if (r.driverId !== req.user.id || !states.includes(r.status)) { res.status(409).json({ error: 'Action not allowed right now' }); return false; } return true; };
 const reply = (res, r, role) => res.json({ ride: rideView(r, role) });
 
-app.post('/api/rides/:id/accept', auth, needRole('driver'), (req, res) => {
+app.post('/api/rides/:id/accept', auth, needRole('driver'), async (req, res) => {
   const r = getRide(req, res); if (!r) return;
   const disp = dispatches.get(r.id), ds = driverState.get(req.user.id);
   if (!ds || !ds.online) return res.status(400).json({ error: 'Start accepting rides first' });
   if (driverBusy(req.user.id)) return res.status(409).json({ error: 'Finish your current ride first' });
   if (r.status !== 'requested' || !disp || !disp.roundDrivers.has(req.user.id)) return res.status(409).json({ error: 'This ride is no longer available' });
   stopDispatch(r.id);
-  Object.assign(r, { status: 'matched', driverId: req.user.id, matchedAt: Date.now() }); save();
-  push(r); reply(res, r, 'driver');
+  Object.assign(r, { status: 'matched', driverId: req.user.id, matchedAt: Date.now() });
+  try { // real road route driver -> pickup, shared by both apps so distance/ETA follow the road, not a straight line
+    const pr = await route([{ lat: ds.lat, lng: ds.lng }, r.stops[0]]);
+    r.pickupGeometry = pr.geometry; r.pickupKm = +pr.km.toFixed(2);
+  } catch (_) {}
+  save(); push(r); reply(res, r, 'driver');
 });
 app.post('/api/rides/:id/reject', auth, needRole('driver'), (req, res) => {
   const r = getRide(req, res); if (!r) return;

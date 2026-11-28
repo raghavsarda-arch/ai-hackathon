@@ -299,8 +299,10 @@ function applyLive(r, pos) {
   if (!r || !pos || pos.lat == null) return;
   const inTrip = r.status === 'in_trip';
   let km, bi = 0;
-  if (inTrip) ({ km, bi } = remainingAlong(r.geometry, pos)); else km = haversine(pos, r.stops[0]) * 1.3;
-  const sec = Math.round((km / Math.max(trk.speed || 25, 5)) * 3600), min = Math.max(1, Math.ceil(sec / 60));
+  if (inTrip) ({ km, bi } = remainingAlong(r.geometry, pos));
+  else if (r.pickupGeometry && r.pickupGeometry.length > 1 && ['matched', 'arriving'].includes(r.status)) ({ km, bi } = remainingAlong(r.pickupGeometry, pos));
+  else km = haversine(pos, r.stops[0]) * 1.3;
+  const sec = Math.round((km / Math.max(trk.speed || r.kmh || 18, 5)) * 3600), min = Math.max(1, Math.ceil(sec / 60));
   const dist = km < 1 ? Math.max(10, Math.round(km * 100) * 10) + ' m' : km.toFixed(1) + ' km';
   const at = new Date(Date.now() + sec * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const el = $('#eta'); if (el) el.textContent = (km < 0.03 ? 'Arriving now' : `${min} min · ${dist} · ${at}`);
@@ -420,7 +422,7 @@ function driverTrip() {
   if (r.status === 'arrived') b += `<input id="otp" inputmode="numeric" maxlength="4" placeholder="Enter passenger's 4-digit OTP"><button class="btn" id="st">Start ride</button>`;
   if (r.status === 'in_trip') b += `<button class="btn red" id="en">End trip</button>`;
   b += `<label class="small" style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="sm" style="width:auto;margin:0" ${D.simOn ? 'checked' : ''}> Simulate driving along the route (demo mode)</label>
-    <div class="row small" style="margin-top:6px"><span class="muted">Demo speed</span><select id="spd" style="width:auto;margin:0">${[1, 3, 5, 10].map((s) => `<option value="${s}" ${D.speed === s ? 'selected' : ''}>${s}× ${s === 1 ? '(25 km/h, real time)' : 'faster'}</option>`).join('')}</select></div>`;
+    <div class="row small" style="margin-top:6px"><span class="muted">Demo speed</span><select id="spd" style="width:auto;margin:0">${[1, 3, 5, 10].map((s) => `<option value="${s}" ${D.speed === s ? 'selected' : ''}>${s}× ${s === 1 ? '(real city traffic speed)' : 'fast-forward (ETA shortens too)'}</option>`).join('')}</select></div>`;
   if (['matched', 'arriving', 'arrived'].includes(r.status)) b += `<button class="btn light" id="cx">Cancel & release ride</button>`;
   $('#sh').innerHTML = b;
   const act = async (a, body) => { try { stopSim(); ride = (await api(`/rides/${r.id}/${a}`, 'POST', body)).ride; driverTrip(); } catch (e) { toast(e.message); startSim(); } };
@@ -466,10 +468,15 @@ async function startSim() {
     if (D.pos) { const { bi } = remainingAlong(geo, D.pos); geo = geo.slice(bi); } // resume from where the vehicle is
     path = geo.map(([lat, lng]) => ({ lat, lng }));
     if (path.length < 2) path = [from, from];
+  } else if (r.pickupGeometry && r.pickupGeometry.length > 1) {
+    let geo = r.pickupGeometry;
+    if (D.pos) { const { bi } = remainingAlong(geo, D.pos); geo = geo.slice(bi); }
+    path = geo.map(([lat, lng]) => ({ lat, lng }));
+    if (path.length < 2) path = [from, r.stops[0]];
   } else { path = await osrmPath(from, r.stops[0]); }
   if (!ride || ride.id !== r.id || ride.status !== r.status) return;
   if (map) { if (r.status === 'in_trip') drawRoute(r.geometry, true); else drawRoute(path.map((p) => [p.lat, p.lng]), true); }
-  const kmh = 25 * (D.speed || 1), pts = resample(path, kmh / 3600); let i = 0; // 25 km/h x chosen demo speed, one point per second
+  const kmh = (r.kmh || 18) * (D.speed || 1), pts = resample(path, kmh / 3600); let i = 0; // 25 km/h x chosen demo speed, one point per second
   if (D.sim) { clearInterval(D.sim); D.sim = null; } // another startSim may have finished its await first
   const h = D.sim = setInterval(() => {
     if (D.sim !== h) { clearInterval(h); return; } // superseded by a newer loop: stop quietly, never touch the new one

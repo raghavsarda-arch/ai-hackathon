@@ -134,13 +134,13 @@ function authScreen(mode = 'login', role = 'passenger') {
     <div class="seg"><button class="${!reg ? 'on' : ''}" id="tl">Login</button><button class="${reg ? 'on' : ''}" id="tr">Sign up</button></div>
     <form id="af">
       ${reg ? `<div class="seg"><button type="button" data-r="passenger" class="${role === 'passenger' ? 'on' : ''}">Passenger</button><button type="button" data-r="driver" class="${role === 'driver' ? 'on' : ''}">Driver</button></div>
-        <input id="n" placeholder="Full name" required><input id="ph" placeholder="Mobile number" inputmode="tel" required>` : ''}
+        <input id="n" placeholder="Full name" required><input id="ph" placeholder="10-digit mobile number" inputmode="numeric" maxlength="10" pattern="[6-9][0-9]{9}" title="Enter a valid 10-digit Indian mobile number" required>` : ''}
       <input id="em" type="email" placeholder="Email" required><input id="pw" type="password" placeholder="Password (6+ characters)" required>
       ${reg && role === 'driver' ? `<select id="vt">${Object.entries({ bike: 'Bike', scooty: 'Scooty', auto: 'Auto', auto_women: 'Auto for Women', car_nonac: 'Car Non-AC', car_ac: 'Car AC', cab_xl: 'Cab XL' }).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
         <input id="vm" placeholder="Vehicle model"><input id="vp" placeholder="Vehicle number plate"><label class="small muted">Vehicle picture</label><input id="vf" type="file" accept="image/*">` : ''}
       <div class="err" id="ae"></div><button class="btn">${reg ? 'Create account' : 'Login'}</button></form>
-      <button class="btn light" id="gs" type="button">Continue as guest</button></div>`;
-  $('#gs').onclick = () => { LS.del('ge_manual'); location.reload(); };
+      ${DEMO ? '' : '<button class="btn light" id="bw" type="button">← Back</button>'}</div>`;
+  if (!DEMO) $('#bw').onclick = welcomeScreen;
   $('#tl').onclick = () => authScreen('login'); $('#tr').onclick = () => authScreen('reg', role);
   ROOT.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => authScreen('reg', b.dataset.r));
   $('#af').onsubmit = async (e) => {
@@ -152,7 +152,7 @@ function authScreen(mode = 'login', role = 'passenger') {
         if (role === 'driver') body.vehicle = { type: $('#vt').value, model: $('#vm').value, plate: $('#vp').value, photo: $('#vf').files[0] ? await shrink($('#vf').files[0]) : null };
       }
       const r = await api(reg ? '/register' : '/login', 'POST', body);
-      token = r.token; store.set(token); LS.del('ge_manual'); boot();
+      token = r.token; store.set(token); boot();
     } catch (er) { $('#ae').textContent = er.message; }
   };
 }
@@ -167,9 +167,7 @@ function shrink(file) {
 /* ================= BOOT ================= */
 async function boot() {
   if (DEMO && !token) { try { const r = await api('/demo', 'POST', { role: DEMO, driver: new URLSearchParams(location.search).get('driver'), passenger: new URLSearchParams(location.search).get('passenger') }); token = r.token; store.set(token); } catch (e) { toast(e.message); } }
-  // Opening the link goes straight to the passenger app: new visitors get their own guest profile automatically.
-  if (!token && !DEMO && !LS.get('ge_manual')) { try { const r = await api('/guest', 'POST'); token = r.token; store.set(token); } catch (e) { toast(e.message); } }
-  if (!token) return authScreen();
+  if (!token) return DEMO ? authScreen() : welcomeScreen(); // visitors see the home page; booking needs a real account
   try { const r = await api('/me'); me = r.user; VEH = r.vehicles; } catch { return authScreen(); }
   socket = io({ auth: { token } });
   socket.on('connect_error', () => toast('Connection issue — retrying…'));
@@ -210,7 +208,17 @@ function onRideUpdate(r) {
   if (prev && prev.status !== r.status && me.role === 'passenger') toast({ matched: '🎉 Driver found!', arriving: 'Driver is on the way', arrived: 'Your driver has arrived — share the OTP', in_trip: 'Trip started', payment: 'Trip ended — time to pay' }[r.status] || '');
   me.role === 'passenger' ? passengerRide() : driverTrip();
 }
-const logout = () => { LS.set('ge_manual', '1'); store.del(); location.reload(); }; // shows the login screen (with a "Continue as guest" button)
+const logout = () => { store.del(); location.reload(); };
+// Logged-out home: looks like the passenger app, but booking asks the person to log in with a real profile.
+function welcomeScreen() {
+  parkMap();
+  ROOT.innerHTML = `<div class="top"><div class="logo">Go Easy</div><div class="sub">📍 Your ride, on demand</div></div>
+    <div class="content"><div class="where" id="wh">🔍 Where to?</div>
+    <p class="muted" style="margin:18px 0 6px">Log in to book a ride. We use your name and mobile number so your driver knows who they are picking up.</p>
+    <button class="btn" id="li">Log in to book a ride</button><button class="btn light" id="su">Create a free account</button></div>`;
+  $('#wh').onclick = $('#li').onclick = () => authScreen('login');
+  $('#su').onclick = () => authScreen('reg', 'passenger');
+}
 const navBar = (items, cur) => `<div class="nav">${items.map(([k, i, l]) => `<button data-n="${k}" class="${cur === k ? 'on' : ''}"><span>${i}</span>${l}</button>`).join('')}</div>`;
 
 /* ================= PASSENGER ================= */

@@ -115,6 +115,8 @@ app.post('/api/register', (req, res) => {
   const { name, email, password, role, phone, vehicle } = req.body || {};
   if (!name || !email || !phone || !password || password.length < 6) return res.status(400).json({ error: 'Name, phone, email and a 6+ character password are required' });
   if (!['passenger', 'driver'].includes(role)) return res.status(400).json({ error: 'Invalid role' });
+  if (!/^[6-9]\d{9}$/.test(String(phone).replace(/\s/g, ''))) return res.status(400).json({ error: 'Enter a valid 10-digit Indian mobile number' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email))) return res.status(400).json({ error: 'Enter a valid email address' });
   const em = String(email).toLowerCase().trim();
   if (Object.values(db.users).some((u) => u.email === em)) return res.status(409).json({ error: 'Email already registered' });
   const u = { id: id(), name: String(name).slice(0, 60), email: em, pw: hashPw(password), role, phone: String(phone).slice(0, 20), ratings: [], feedback: [], createdAt: Date.now() };
@@ -221,16 +223,6 @@ app.post('/api/demo', (req, res) => {
   const of = Object.values(db.users).filter((x) => x.role === role && x.seedKey);
   u = of.find((x) => x.seedKey === (role === 'driver' ? b.driver : b.passenger)) || of[0];
   const token = id() + id(); sessions.set(token, u.id);
-  res.json({ token, user: pub(u) });
-});
-// One-tap guest passenger for people who open the link: no sign-up form, their own profile and ride OTP.
-const GUEST_NAMES = ['Aarav', 'Diya', 'Vihaan', 'Ananya', 'Rohit', 'Ishita', 'Karan', 'Nisha', 'Arjun', 'Pooja', 'Sameer', 'Tanvi', 'Kunal', 'Riya', 'Dev', 'Meghna'];
-app.post('/api/guest', (req, res) => {
-  const gid = id(), n = GUEST_NAMES[crypto.randomInt(GUEST_NAMES.length)];
-  const u = { id: gid, name: n, email: `guest.${gid}@goeasy.guest`, pw: hashPw(id()), role: 'passenger', phone: '9' + String(crypto.randomInt(100000000, 1000000000)),
-    ratings: [], feedback: [], createdAt: Date.now(), otp: String(crypto.randomInt(1000, 10000)), avatar: '🙂', guest: true };
-  db.users[gid] = u; save();
-  const token = id() + id(); sessions.set(token, gid);
   res.json({ token, user: pub(u) });
 });
 app.get('/api/me', auth, (req, res) => res.json({ user: pub(req.user), vehicles: VEHICLES }));

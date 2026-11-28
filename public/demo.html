@@ -54,7 +54,7 @@ function gallery() {
 }
 function open(k) {
   current = k; const d = drivers.find((x) => x.key === k);
-  dp.innerHTML = `<div class="bar"><button id="bk">← All drivers</button><span>${d ? d.avatar + ' ' + esc(d.name) : ''}</span></div><iframe src="/?demo=driver&driver=${encodeURIComponent(k)}"></iframe>`;
+  dp.innerHTML = `<div class="bar"><button id="bk">← All drivers</button><span>${d ? d.avatar + ' ' + esc(d.name) : ''}</span></div><iframe allow="geolocation" src="/?demo=driver&driver=${encodeURIComponent(k)}"></iframe>`;
   document.getElementById('bk').onclick = () => { current = null; gallery(); };
 }
 async function poll() {
@@ -82,7 +82,7 @@ function pgallery() {
 }
 function popen(k) {
   pcur = k; const p = pax.find((x) => x.key === k);
-  pp.innerHTML = `<div class="bar"><button id="pbk">← All passengers</button><span>${p ? p.avatar + ' ' + esc(p.name) : ''}</span></div><iframe src="/?demo=passenger&passenger=${encodeURIComponent(k)}"></iframe>`;
+  pp.innerHTML = `<div class="bar"><button id="pbk">← All passengers</button><span>${p ? p.avatar + ' ' + esc(p.name) : ''}</span></div><iframe allow="geolocation" src="/?demo=passenger&passenger=${encodeURIComponent(k)}"></iframe>`;
   document.getElementById('pbk').onclick = () => { pcur = null; pgallery(); };
 }
 async function ppoll() { try { pax = (await (await fetch('/api/demo/passengers')).json()).passengers; if (!pcur) pgallery(); } catch (e) {} }

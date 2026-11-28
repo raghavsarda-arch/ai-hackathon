@@ -63,6 +63,16 @@ async function geocode(q, ref) {
   const seen = new Set();
   return out.filter((o) => { const k = o.label + o.lat.toFixed(3); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 8);
 }
+// Live location: ask the phone/browser GPS, then use that spot for the chosen field.
+async function useLive(i) {
+  toast('📍 Detecting your live location…');
+  const c = await new Promise((res) => (navigator.geolocation ? navigator.geolocation.getCurrentPosition((x) => res(x.coords), () => res(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }) : res(null)));
+  let pt;
+  if (c) pt = { lat: c.latitude, lng: c.longitude, label: await reverse(c.latitude, c.longitude) };
+  else if (DEMO) { pt = await locate(); toast('Live GPS is blocked in this preview — using the demo location'); }
+  else return toast('Could not get your location. Turn on Location for this site in your browser, or use “Choose on map”.');
+  P.cur = { ...pt }; P.stops[i] = { ...pt }; passengerWhere();
+}
 // Drop-a-pin: lets the user mark any spot (their own building/house) exactly, even when no map database lists it.
 function pickOnMap(i) {
   const ref = P.stops[i].lat != null ? P.stops[i] : i === 0 ? P.cur : (P.stops[0].lat != null ? P.stops[0] : P.cur);
@@ -70,13 +80,14 @@ function pickOnMap(i) {
   ROOT.innerHTML = `<div class="top"><div class="row"><button id="bk" style="background:none;border:0;color:#fff;font-size:22px;padding:0">←</button><div class="logo" style="font-size:18px">Choose on map</div><span></span></div></div>
     <div class="mapbox" id="mb" style="height:58vh"><div class="mappin">📍</div></div>
     <div class="sheet"><p class="small muted" style="margin:0 0 4px">Move the map so the pin is exactly on your ${i === 0 ? 'pickup' : 'drop'} spot, then name it.</p>
-    <input id="pl" placeholder="Name this place (e.g. LV Twins Apartments)"><button class="btn" id="cf">Confirm location</button></div>`;
+    <input id="pl" placeholder="Name this place (e.g. LV Twins Apartments)"><button class="btn light" id="jm">📍 Jump to my live location</button><button class="btn" id="cf">Confirm location</button></div>`;
   placeMap($('#mb')); clearMap(); map.setView(c, 17);
   let t; const upd = async () => { const p = map.getCenter(); const lb = await reverse(p.lat, p.lng); if (!$('#pl').dataset.edited) $('#pl').value = lb; };
   const h = () => { clearTimeout(t); t = setTimeout(upd, 500); };
   $('#pl').oninput = () => { $('#pl').dataset.edited = '1'; };
   map.on('moveend', h); h();
   $('#bk').onclick = () => { map.off('moveend', h); passengerWhere(); };
+  $('#jm').onclick = () => { toast('📍 Detecting your live location…'); (navigator.geolocation || { getCurrentPosition: (a, b) => b() }).getCurrentPosition((x) => { map.setView([x.coords.latitude, x.coords.longitude], 18); }, () => toast(DEMO ? 'Live GPS is blocked in this preview' : 'Could not get your location. Turn on Location for this site.'), { enableHighAccuracy: true, timeout: 12000 }); };
   $('#cf').onclick = () => { map.off('moveend', h); const p = map.getCenter(); P.stops[i] = { label: ($('#pl').value || 'Selected location').trim(), lat: p.lat, lng: p.lng }; passengerWhere(); };
 }
 
@@ -222,6 +233,7 @@ function passengerWhere() {
     ${P.stops.map((s, i) => `<div class="stoprow"><span class="dot" style="background:${i === 0 ? '#16a34a' : i === n - 1 ? '#dc2626' : '#f59e0b'}"></span>
       <input data-i="${i}" placeholder="${i === 0 ? 'Pickup location' : i === n - 1 ? 'Drop location' : 'Stop ' + i}" value="${esc(s.label)}" autocomplete="off">
       ${i === n - 1 && n < 5 ? '<button class="iconbtn" id="addStop" title="Add stop">+</button>' : i > 0 && i < n - 1 ? `<button class="iconbtn" data-rm="${i}">✕</button>` : '<span style="width:42px"></span>'}</div>`).join('')}
+    <button class="btn light" id="live" style="margin:2px 0 6px">📍 Use my live location</button>
     <div id="sug" class="suggest"></div>
     <button class="btn" id="go" ${P.stops.every((s) => s.lat != null) ? '' : 'disabled'}>See vehicles & fares</button></div>`;
   $('#bk').onclick = passengerHome;
@@ -232,22 +244,25 @@ function passengerWhere() {
   const showDefaults = (i) => {
     sug.innerHTML = '';
     const items = [...(i === 0 && P.cur ? [{ ...P.cur, label: P.cur.label, tag: '📍 Current location' }] : []), ...P.recents.map((r) => ({ ...r, tag: '🕘 Recent' }))];
+    addLiveItem(i);
     items.forEach((p) => addItem(i, p, p.tag));
     addMapItem(i);
   };
+  const addLiveItem = (i) => { const d = document.createElement('div'); d.className = 'place'; d.innerHTML = `<div class="pi">📍</div><div><b>Use my live location</b><div class="small muted">Detect where you are right now</div></div>`; d.onclick = () => useLive(i); sug.appendChild(d); };
   const addMapItem = (i) => { const d = document.createElement('div'); d.className = 'place'; d.innerHTML = `<div class="pi">🗺️</div><div><b>Choose on map</b><div class="small muted">Can't find your building? Drop a pin on the exact spot</div></div>`; d.onclick = () => pickOnMap(i); sug.appendChild(d); };
   const addItem = (i, p, tag) => { const d = document.createElement('div'); d.className = 'place'; d.innerHTML = `<div class="pi">${tag ? tag.split(' ')[0] : '📍'}${p.km != null ? `<div style="font-size:10px;margin-top:2px" class="muted">${p.km < 10 ? p.km.toFixed(1) : Math.round(p.km)} km</div>` : ''}</div><div><b>${esc(p.label.split(',')[0])}</b><div class="small muted">${esc((p.full || p.label).split(',').slice(1).join(',').trim() || p.label)}</div></div>`; d.onclick = () => pickFor(i, p); sug.appendChild(d); };
   ROOT.querySelectorAll('input[data-i]').forEach((inp) => {
     const i = +inp.dataset.i;
-    inp.onfocus = () => { P.active = i; if (!inp.value) showDefaults(i); };
+    inp.onfocus = () => { P.active = i; $('#live').textContent = `📍 Use my live location as ${i === 0 ? 'pickup' : 'drop'}`; if (!inp.value) showDefaults(i); };
     inp.oninput = () => {
       P.stops[i] = { label: inp.value, lat: null, lng: null }; $('#go').disabled = true; clearTimeout(t);
       if (inp.value.trim().length < 2) return showDefaults(i);
-      t = setTimeout(async () => { try { const q = inp.value, res = await geocode(q, i === 0 ? P.cur : (P.stops[0].lat != null ? P.stops[0] : P.cur)); if (q !== inp.value) return; sug.innerHTML = ''; res.forEach((p) => addItem(i, p)); if (!res.length) sug.innerHTML = '<p class="muted small">No matching places found. You can mark it on the map:</p>'; addMapItem(i); } catch { sug.innerHTML = '<p class="muted small">Search unavailable — try again</p>'; } }, 250);
+      t = setTimeout(async () => { try { const q = inp.value, res = await geocode(q, i === 0 ? P.cur : (P.stops[0].lat != null ? P.stops[0] : P.cur)); if (q !== inp.value) return; sug.innerHTML = ''; if (!res.length) sug.innerHTML = '<p class="muted small">No matching places found. Use your live location or mark it on the map:</p>'; res.forEach((p) => addItem(i, p)); addLiveItem(i); addMapItem(i); } catch { sug.innerHTML = '<p class="muted small">Search unavailable — try again</p>'; } }, 250);
     };
   });
   const emptyIdx = P.stops.findIndex((s) => s.lat == null); const f = ROOT.querySelector(`input[data-i="${emptyIdx < 0 ? 0 : emptyIdx}"]`); if (f && emptyIdx >= 0) f.focus();
   $('#go').onclick = passengerVehicles;
+  $('#live').onclick = () => useLive(P.active === 0 || P.stops[0].lat == null ? 0 : Math.min(P.active, P.stops.length - 1));
 }
 async function passengerVehicles() {
   ROOT.innerHTML = `<div class="top"><div class="row"><button id="bk" style="background:none;border:0;color:#fff;font-size:22px;padding:0">←</button><div class="logo" style="font-size:18px">Choose a ride</div><span></span></div></div><div class="mapbox" id="mb"></div><div class="sheet"><div class="spin"></div><p class="muted" style="text-align:center">Calculating fares…</p></div>`;

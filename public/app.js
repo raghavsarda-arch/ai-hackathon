@@ -177,6 +177,11 @@ async function boot() {
   } else {
     socket.on('ride:offer', (o) => { D.offers = D.offers.filter((x) => x.id !== o.id).concat(o); showOffer(); });
     socket.on('ride:offer_closed', (id) => { D.offers = D.offers.filter((x) => x.id !== id); showOffer(); });
+    socket.on('driver:location', (d) => { // autopilot rides: the server drives, this screen just follows along
+      if (!ride || !ride.bot || d.rideId !== ride.id) return;
+      D.pos = { lat: d.lat, lng: d.lng, heading: d.heading, speed: d.speed }; observeSpeed(D.pos, ride.id + ride.status); applyLive(ride, D.pos);
+      if (map) mark('me', D.pos, emoji(VEH[me.vehicle.type].icon));
+    });
     socket.on('driver:relocate', (p) => { D.pos = { lat: p.lat, lng: p.lng, heading: 0 }; if (map && L_.markers.me && !ride) { mark('me', D.pos, emoji(VEH[me.vehicle.type].icon)); map.setView([p.lat, p.lng], 14); } });
     if (me.pos) D.pos = { lat: me.pos.lat, lng: me.pos.lng, heading: 0 };
     try { D.offers = (await api('/driver/offers')).offers; } catch {}
@@ -483,6 +488,13 @@ function driverTrip() {
   const st = $('#st'); if (st) st.onclick = () => act('start', { otp: $('#otp').value });
   const en = $('#en'); if (en) en.onclick = () => act('end');
   const cx = $('#cx'); if (cx) cx.onclick = async () => { if (confirm('Release this ride? It will be offered to other drivers.')) { stopSim(); try { await api(`/rides/${r.id}/cancel`, 'POST'); } catch (e) { toast(e.message); } } };
+  if (r.bot) { // demo autopilot is driving: no manual controls
+    stopSim();
+    ['#gm', '#ar', '#st', '#otp', '#en', '#cx'].forEach((s) => { const e = $(s); if (e) e.remove(); });
+    ['#sm', '#spd'].forEach((s) => { const e = $(s); if (e) (e.closest('label') || e.closest('.row') || e).remove(); });
+    $('#sh').insertAdjacentHTML('beforeend', '<p class="small muted" style="margin-top:10px">🤖 Demo autopilot is driving this ride, so you don’t need to tap anything.</p>');
+    return;
+  }
   $('#sm').onchange = (e) => { D.simOn = e.target.checked; D.simOn ? startSim() : stopSim(); };
   $('#spd').onchange = (e) => { D.speed = +e.target.value; if (D.simOn) startSim(); };
   startSim();

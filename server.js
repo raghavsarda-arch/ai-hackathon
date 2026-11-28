@@ -293,7 +293,10 @@ function candidates(r, maxKm, disp) {
   return out.sort((a, b) => a.km - b.km);
 }
 function startDispatch(r, excluded = []) {
-  dispatches.set(r.id, { round: -1, timer: null, offered: new Set(), rejected: new Set(excluded), roundDrivers: new Set(), expiresAt: 0 });
+  const disp = { round: -1, timer: null, auto: null, offered: new Set(), rejected: new Set(excluded), roundDrivers: new Set(), expiresAt: 0 };
+  dispatches.set(r.id, disp);
+  // Demo safety net: if no human driver accepts in time, a fleet driver is assigned automatically.
+  if (FLEET_ON) disp.auto = setTimeout(() => autoAssign(r.id), AUTO_ASSIGN_SECONDS * 1000);
   nextRound(r.id);
 }
 function nextRound(rideId) {
@@ -303,6 +306,8 @@ function nextRound(rideId) {
   closeOffers(disp, rideId);
   disp.round++;
   if (disp.round >= ROUNDS.length) {
+    clearTimeout(disp.auto);
+    if (FLEET_ON) { autoAssign(rideId).then((ok) => { if (!ok && r.status === 'requested') { dispatches.delete(rideId); r.status = 'no_drivers'; save(); push(r); } }); return; }
     dispatches.delete(rideId); r.status = 'no_drivers'; save(); push(r); return;
   }
   const list = candidates(r, ROUNDS[disp.round].maxKm, disp);
@@ -315,7 +320,64 @@ function nextRound(rideId) {
   disp.timer = setTimeout(() => nextRound(rideId), (list.length ? OFFER_SECONDS : 3) * 1000);
 }
 function closeOffers(disp, rideId) { disp.roundDrivers.forEach((did) => io.to('u:' + did).emit('ride:offer_closed', rideId)); disp.roundDrivers = new Set(); }
-function stopDispatch(rideId) { const d = dispatches.get(rideId); if (d) { clearTimeout(d.timer); closeOffers(d, rideId); dispatches.delete(rideId); } }
+function stopDispatch(rideId) { const d = dispatches.get(rideId); if (d) { clearTimeout(d.timer); clearTimeout(d.auto); closeOffers(d, rideId); dispatches.delete(rideId); } }
+
+/* ---------- demo autopilot: a fleet driver is assigned and drives the whole ride when nobody accepts ---------- */
+const AUTO_ASSIGN_SECONDS = Number(process.env.AUTO_ASSIGN_SECONDS) || 12;
+const BOT_SPEED = Number(process.env.BOT_SPEED) || 1; // 1 = real city traffic speed
+const pathPoints = (geo, stepKm) => { // points spaced stepKm apart along a [lat,lng] polyline
+  const out = [{ lat: geo[0][0], lng: geo[0][1] }]; let carry = 0;
+  for (let i = 0; i < geo.length - 1; i++) {
+    const a = { lat: geo[i][0], lng: geo[i][1] }, b = { lat: geo[i + 1][0], lng: geo[i + 1][1] }, seg = haversine(a, b); let d = stepKm - carry;
+    while (d <= seg) { const t = d / seg; out.push({ lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t }); d += stepKm; }
+    carry = seg - (d - stepKm);
+  }
+  out.push({ lat: geo[geo.length - 1][0], lng: geo[geo.length - 1][1] }); return out;
+};
+async function autoAssign(rideId) {
+  const r = db.rides[rideId]; if (!r || r.status !== 'requested' || !FLEET_ON) return false;
+  const pick = Object.values(db.users).filter((u) => u.seedKey && u.role === 'driver' && canServe(u.vehicle.type, r.vehicleType) && !driverBusy(u.id) && !(r.excluded || []).includes(u.id))
+    .map((u) => { const s = driverState.get(u.id); return { u, km: s && s.lat != null ? haversine(s, r.stops[0]) : 99 }; }).sort((a, b) => a.km - b.km)[0];
+  if (!pick) return false;
+  const u = pick.u; stopDispatch(rideId);
+  Object.assign(r, { status: 'matched', driverId: u.id, matchedAt: Date.now(), bot: true });
+  const ds = driverState.get(u.id) || {};
+  try { const pr = await route([{ lat: ds.lat, lng: ds.lng }, r.stops[0]]); r.pickupGeometry = pr.geometry; r.pickupKm = +pr.km.toFixed(2); }
+  catch (_) { r.pickupGeometry = [[ds.lat, ds.lng], [r.stops[0].lat, r.stops[0].lng]]; }
+  save(); push(r); runBot(rideId); return true;
+}
+function runBot(rideId) {
+  const kmhOf = () => (db.rides[rideId].kmh || 18) * BOT_SPEED;
+  const live = (...st) => { const c = db.rides[rideId]; return c && c.bot && st.includes(c.status); };
+  const set = (status, extra) => { const c = db.rides[rideId]; if (!c || !c.bot || ['cancelled', 'completed', 'no_drivers'].includes(c.status)) return false; Object.assign(c, { status }, extra || {}); save(); push(c); return true; };
+  const drive = (geo, from, done) => {
+    const c0 = db.rides[rideId], kmh = kmhOf(), pts = pathPoints(geo, kmh / 3600); let i = 0;
+    const h = setInterval(() => {
+      const c = db.rides[rideId];
+      if (!live(from) && !live('arriving', 'matched', 'in_trip')) return clearInterval(h);
+      if (i >= pts.length) { clearInterval(h); return done(); }
+      const a = pts[i], n = pts[Math.min(i + 1, pts.length - 1)], heading = Math.atan2(n.lng - a.lng, n.lat - a.lat) * 180 / Math.PI;
+      const st = driverState.get(c0.driverId) || {}; Object.assign(st, { lat: a.lat, lng: a.lng, heading, speed: kmh, ts: Date.now(), online: true }); driverState.set(c0.driverId, st);
+      const msg = { rideId, lat: a.lat, lng: a.lng, heading, speed: kmh, ts: st.ts };
+      io.to('u:' + c.passengerId).emit('driver:location', msg); io.to('u:' + c0.driverId).emit('driver:location', msg);
+      i++;
+    }, 1000);
+  };
+  setTimeout(() => {
+    if (!set('arriving')) return;
+    const r = db.rides[rideId];
+    drive(r.pickupGeometry, 'arriving', () => {
+      if (!set('arrived', { arrivedAt: Date.now() })) return;
+      setTimeout(() => { // passenger "shares" the OTP; autopilot enters it
+        if (!set('in_trip', { startedAt: Date.now() })) return;
+        drive(db.rides[rideId].geometry, 'in_trip', () => {
+          if (!set('payment', { endedAt: Date.now() })) return;
+          setTimeout(() => set('completed', { paid: true, completedAt: Date.now() }), 6000);
+        });
+      }, 6000);
+    });
+  }, 2000);
+}
 
 app.post('/api/rides', auth, needRole('passenger'), async (req, res) => {
   const { stops, vehicleType, payment } = req.body || {};

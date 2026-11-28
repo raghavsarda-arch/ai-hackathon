@@ -66,7 +66,7 @@ function placeMap(container) {
 }
 function parkMap() { if (map) { $('#mapHolder').appendChild($('#map')); } }
 const dot = (c) => L.divIcon({ html: `<div class="pin" style="background:${c}"></div>`, className: '', iconSize: [14, 14], iconAnchor: [7, 7] });
-const emoji = (e) => L.divIcon({ html: `<div class="car-icon">${e}</div>`, className: '', iconSize: [28, 28], iconAnchor: [14, 14] });
+const emoji = (e) => L.divIcon({ html: `<div class="car-icon">${e}</div>`, className: 'veh', iconSize: [28, 28], iconAnchor: [14, 14] }); // .veh glides between GPS fixes
 function mark(key, pt, icn) { if (L_.markers[key]) L_.markers[key].setLatLng([pt.lat, pt.lng]); else L_.markers[key] = L.marker([pt.lat, pt.lng], { icon: icn }).addTo(map); }
 function unmark(key) { if (L_.markers[key]) { map.removeLayer(L_.markers[key]); delete L_.markers[key]; } }
 function clearMap() { ['pickup', 'drop', 'driver', 'me'].forEach(unmark); Object.keys(L_.markers).filter((k) => k.startsWith('stop')).forEach(unmark); if (L_.route) { map.removeLayer(L_.route); L_.route = null; } }
@@ -271,6 +271,7 @@ const trk = { hist: [], speed: null, key: '' };
 // so the estimate is steady and the ETA counts down smoothly instead of jumping).
 function observeSpeed(p, key) {
   if (trk.key !== key) { trk.key = key; trk.hist = []; trk.speed = null; }
+  if (p.speed > 0) { trk.speed = p.speed; return; } // the driver app reports its own steady speed: use it, like a navigation app would
   const ts = p.ts || Date.now(), h = trk.hist;
   if (h.length && haversine(h[h.length - 1], p) < 0.002) return; // same spot: not a new GPS fix
   h.push({ lat: p.lat, lng: p.lng, ts });
@@ -299,8 +300,10 @@ function applyLive(r, pos) {
   const inTrip = r.status === 'in_trip';
   let km, bi = 0;
   if (inTrip) ({ km, bi } = remainingAlong(r.geometry, pos)); else km = haversine(pos, r.stops[0]) * 1.3;
-  const min = Math.ceil((km / Math.max(trk.speed || 25, 5)) * 60);
-  const el = $('#eta'); if (el) el.textContent = (km < 0.05 ? 'Arriving now' : `${Math.max(1, min)} ${min <= 1 ? 'min' : 'mins'} · ${km.toFixed(1)} km`);
+  const sec = Math.round((km / Math.max(trk.speed || 25, 5)) * 3600), min = Math.max(1, Math.ceil(sec / 60));
+  const dist = km < 1 ? Math.max(10, Math.round(km * 100) * 10) + ' m' : km.toFixed(1) + ' km';
+  const at = new Date(Date.now() + sec * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const el = $('#eta'); if (el) el.textContent = (km < 0.03 ? 'Arriving now' : `${min} min · ${dist} · ${at}`);
   if (inTrip && L_.route) L_.route.setLatLngs([[pos.lat, pos.lng], ...r.geometry.slice(bi + 1)]);
   if (map && !map.getBounds().pad(-0.15).contains([pos.lat, pos.lng])) map.panTo([pos.lat, pos.lng]);
 }
@@ -367,9 +370,9 @@ async function driverHome() {
   if (D.online) { placeMap($('#mb')); if (D.pos) { mark('me', D.pos, emoji(VEH[me.vehicle.type].icon)); map.setView([D.pos.lat, D.pos.lng], 14); } map.off('click'); map.on('click', (e) => { if (!ride) sendLoc(e.latlng.lat, e.latlng.lng); }); showOffer(); }
   else if (DEMO) showOffer();
 }
-function sendLoc(lat, lng, heading = 0) {
-  D.pos = { lat, lng, heading }; socket.emit('driver:location', D.pos);
-  if (ride) { observeSpeed({ lat, lng }, ride.id + ride.status); applyLive(ride, D.pos); }
+function sendLoc(lat, lng, heading = 0, speed = 0) {
+  D.pos = { lat, lng, heading, speed }; socket.emit('driver:location', D.pos);
+  if (ride) { observeSpeed(D.pos, ride.id + ride.status); applyLive(ride, D.pos); }
   if (map) { mark('me', D.pos, emoji(VEH[me.vehicle.type].icon)); }
 }
 function startGps() {
@@ -466,15 +469,15 @@ async function startSim() {
   } else { path = await osrmPath(from, r.stops[0]); }
   if (!ride || ride.id !== r.id || ride.status !== r.status) return;
   if (map) { if (r.status === 'in_trip') drawRoute(r.geometry, true); else drawRoute(path.map((p) => [p.lat, p.lng]), true); }
-  const pts = resample(path, (25 * (D.speed || 1) * 2) / 3600); let i = 0; // 25 km/h x chosen demo speed, one point per 2 s ping
+  const kmh = 25 * (D.speed || 1), pts = resample(path, kmh / 3600); let i = 0; // 25 km/h x chosen demo speed, one point per second
   if (D.sim) { clearInterval(D.sim); D.sim = null; } // another startSim may have finished its await first
   const h = D.sim = setInterval(() => {
     if (D.sim !== h) { clearInterval(h); return; } // superseded by a newer loop: stop quietly, never touch the new one
     if (i >= pts.length) { clearInterval(h); D.sim = null; toast(r.status === 'in_trip' ? 'Reached destination — tap End trip' : 'Reached pickup — tap “I’ve arrived”'); return; }
     const a = pts[i], n = pts[Math.min(i + 1, pts.length - 1)];
-    sendLoc(a.lat, a.lng, Math.atan2(n.lng - a.lng, n.lat - a.lat) * 180 / Math.PI);
+    sendLoc(a.lat, a.lng, Math.atan2(n.lng - a.lng, n.lat - a.lat) * 180 / Math.PI, kmh);
     i++;
-  }, 2000); // GPS every 2 s
+  }, 1000); // GPS every second
 }
 
 async function driverEarnings() {

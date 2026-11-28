@@ -456,10 +456,10 @@ io.on('connection', (socket) => {
   socket.on('driver:location', (p) => { // drivers stream GPS every 2–5 seconds
     if (u.role !== 'driver' || !validPt(p)) return;
     const st = driverState.get(u.id) || { online: false };
-    Object.assign(st, { lat: p.lat, lng: p.lng, heading: Number(p.heading) || 0, ts: Date.now() });
+    Object.assign(st, { lat: p.lat, lng: p.lng, heading: Number(p.heading) || 0, speed: Number(p.speed) || 0, ts: Date.now() });
     driverState.set(u.id, st);
     const r = Object.values(db.rides).find((x) => x.driverId === u.id && DRIVER_BUSY.includes(x.status));
-    if (r) io.to('u:' + r.passengerId).emit('driver:location', { rideId: r.id, lat: p.lat, lng: p.lng, heading: st.heading, ts: st.ts });
+    if (r) io.to('u:' + r.passengerId).emit('driver:location', { rideId: r.id, lat: p.lat, lng: p.lng, heading: st.heading, speed: st.speed, ts: st.ts });
   });
   socket.on('disconnect', () => {
     if (u.role === 'driver') { const st = driverState.get(u.id); if (st && !driverBusy(u.id)) { st.online = false; broadcastDrivers(); } }

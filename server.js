@@ -223,6 +223,16 @@ app.post('/api/demo', (req, res) => {
   const token = id() + id(); sessions.set(token, u.id);
   res.json({ token, user: pub(u) });
 });
+// One-tap guest passenger for people who open the link: no sign-up form, their own profile and ride OTP.
+const GUEST_NAMES = ['Aarav', 'Diya', 'Vihaan', 'Ananya', 'Rohit', 'Ishita', 'Karan', 'Nisha', 'Arjun', 'Pooja', 'Sameer', 'Tanvi', 'Kunal', 'Riya', 'Dev', 'Meghna'];
+app.post('/api/guest', (req, res) => {
+  const gid = id(), n = GUEST_NAMES[crypto.randomInt(GUEST_NAMES.length)];
+  const u = { id: gid, name: n, email: `guest.${gid}@goeasy.guest`, pw: hashPw(id()), role: 'passenger', phone: '9' + String(crypto.randomInt(100000000, 1000000000)),
+    ratings: [], feedback: [], createdAt: Date.now(), otp: String(crypto.randomInt(1000, 10000)), avatar: '🙂', guest: true };
+  db.users[gid] = u; save();
+  const token = id() + id(); sessions.set(token, gid);
+  res.json({ token, user: pub(u) });
+});
 app.get('/api/me', auth, (req, res) => res.json({ user: pub(req.user), vehicles: VEHICLES }));
 app.put('/api/me', auth, (req, res) => {
   const b = req.body || {}, u = req.user;

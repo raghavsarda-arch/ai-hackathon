@@ -12,7 +12,8 @@ const ROOT = $('#root');
 
 // ?demo=passenger|driver -> auto sign-in with a demo account (kept in memory so two iframes never share a session)
 const DEMO = new URLSearchParams(location.search).get('demo');
-const store = DEMO ? { m: null, get() { return this.m; }, set(v) { this.m = v; }, del() { this.m = null; } } : { get: () => sessionStorage.getItem('ge_token'), set: (v) => sessionStorage.setItem('ge_token', v), del: () => sessionStorage.removeItem('ge_token') };
+const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: (k) => { try { localStorage.removeItem(k); } catch {} } };
+const store = DEMO ? { m: null, get() { return this.m; }, set(v) { this.m = v; }, del() { this.m = null; } } : { get: () => LS.get('ge_token'), set: (v) => LS.set('ge_token', v), del: () => LS.del('ge_token') };
 let token = store.get(), me = null, VEH = {}, socket = null, ride = null;
 let map = null, L_ = { route: null, markers: {}, drivers: {} };
 
@@ -137,7 +138,9 @@ function authScreen(mode = 'login', role = 'passenger') {
       <input id="em" type="email" placeholder="Email" required><input id="pw" type="password" placeholder="Password (6+ characters)" required>
       ${reg && role === 'driver' ? `<select id="vt">${Object.entries({ bike: 'Bike', scooty: 'Scooty', auto: 'Auto', auto_women: 'Auto for Women', car_nonac: 'Car Non-AC', car_ac: 'Car AC', cab_xl: 'Cab XL' }).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
         <input id="vm" placeholder="Vehicle model"><input id="vp" placeholder="Vehicle number plate"><label class="small muted">Vehicle picture</label><input id="vf" type="file" accept="image/*">` : ''}
-      <div class="err" id="ae"></div><button class="btn">${reg ? 'Create account' : 'Login'}</button></form></div>`;
+      <div class="err" id="ae"></div><button class="btn">${reg ? 'Create account' : 'Login'}</button></form>
+      <button class="btn light" id="gs" type="button">Continue as guest</button></div>`;
+  $('#gs').onclick = () => { LS.del('ge_manual'); location.reload(); };
   $('#tl').onclick = () => authScreen('login'); $('#tr').onclick = () => authScreen('reg', role);
   ROOT.querySelectorAll('[data-r]').forEach((b) => b.onclick = () => authScreen('reg', b.dataset.r));
   $('#af').onsubmit = async (e) => {
@@ -149,7 +152,7 @@ function authScreen(mode = 'login', role = 'passenger') {
         if (role === 'driver') body.vehicle = { type: $('#vt').value, model: $('#vm').value, plate: $('#vp').value, photo: $('#vf').files[0] ? await shrink($('#vf').files[0]) : null };
       }
       const r = await api(reg ? '/register' : '/login', 'POST', body);
-      token = r.token; store.set(token); boot();
+      token = r.token; store.set(token); LS.del('ge_manual'); boot();
     } catch (er) { $('#ae').textContent = er.message; }
   };
 }
@@ -164,6 +167,8 @@ function shrink(file) {
 /* ================= BOOT ================= */
 async function boot() {
   if (DEMO && !token) { try { const r = await api('/demo', 'POST', { role: DEMO, driver: new URLSearchParams(location.search).get('driver'), passenger: new URLSearchParams(location.search).get('passenger') }); token = r.token; store.set(token); } catch (e) { toast(e.message); } }
+  // Opening the link goes straight to the passenger app: new visitors get their own guest profile automatically.
+  if (!token && !DEMO && !LS.get('ge_manual')) { try { const r = await api('/guest', 'POST'); token = r.token; store.set(token); } catch (e) { toast(e.message); } }
   if (!token) return authScreen();
   try { const r = await api('/me'); me = r.user; VEH = r.vehicles; } catch { return authScreen(); }
   socket = io({ auth: { token } });
@@ -205,7 +210,7 @@ function onRideUpdate(r) {
   if (prev && prev.status !== r.status && me.role === 'passenger') toast({ matched: '🎉 Driver found!', arriving: 'Driver is on the way', arrived: 'Your driver has arrived — share the OTP', in_trip: 'Trip started', payment: 'Trip ended — time to pay' }[r.status] || '');
   me.role === 'passenger' ? passengerRide() : driverTrip();
 }
-const logout = () => { store.del(); location.reload(); };
+const logout = () => { LS.set('ge_manual', '1'); store.del(); location.reload(); }; // shows the login screen (with a "Continue as guest" button)
 const navBar = (items, cur) => `<div class="nav">${items.map(([k, i, l]) => `<button data-n="${k}" class="${cur === k ? 'on' : ''}"><span>${i}</span>${l}</button>`).join('')}</div>`;
 
 /* ================= PASSENGER ================= */
@@ -578,5 +583,10 @@ function driverSettings(tab = 'rides') {
   if (tab === 'more') tc.innerHTML = `<div class="card"><h3>More</h3><div class="kv"><span>Vehicle type</span><span>${VEH[me.vehicle.type].label}</span><span>Platform fee</span><span>20% per ride</span><span>Member since</span><span>${new Date(me.joinedAt).toLocaleDateString()}</span></div><p class="small muted">Safety tips, terms & conditions and privacy policy are available at goeasy.example (demo).</p></div><button class="btn red" id="lo">Log out</button>`, $('#lo') && ($('#lo').onclick = logout);
 }
 
-boot();
+// Splash: show the Go Easy logo for ~1.6 s, then fade straight into the passenger home page.
+{
+  const sp = $('#splash');
+  if (DEMO && sp) sp.remove();
+  boot().catch(() => {}).then(() => { if (sp && !DEMO) setTimeout(() => { sp.classList.add('hide'); setTimeout(() => sp.remove(), 600); }, Math.max(0, 1600 - performance.now())); });
+}
 

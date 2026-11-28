@@ -1,6 +1,5 @@
 {
   "redirects": [
-    { "source": "/", "destination": "https://go-easy-h3jg.onrender.com/demo.html", "permanent": false },
     { "source": "/(.*)", "destination": "https://go-easy-h3jg.onrender.com/$1", "permanent": false }
   ]
 }

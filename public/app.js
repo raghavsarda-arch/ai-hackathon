@@ -67,12 +67,22 @@ async function geocode(q, ref) {
 async function useLive(i) {
   toast('📍 Detecting your live location…');
   const c = await new Promise((res) => (navigator.geolocation ? navigator.geolocation.getCurrentPosition((x) => res(x.coords), () => res(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }) : res(null)));
-  let pt;
-  if (c) pt = { lat: c.latitude, lng: c.longitude, label: await reverse(c.latitude, c.longitude) };
-  else if (DEMO) { pt = await locate(); toast('Live GPS is blocked in this preview — using the demo location'); }
-  else return toast('Could not get your location. Turn on Location for this site in your browser, or use “Choose on map”.');
+  if (!c) return locationHelp();
+  const pt = { lat: c.latitude, lng: c.longitude, label: await reverse(c.latitude, c.longitude) };
   P.cur = { ...pt }; P.stops[i] = { ...pt }; passengerWhere();
 }
+// Explains the real reason location failed and how to fix it (never silently swaps in a fake location).
+async function locationHelp() {
+  let state = ''; try { state = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch {}
+  const why = !navigator.geolocation ? 'This browser does not support location.'
+    : state === 'denied' ? 'Location is blocked for this site in your browser.'
+    : 'Your device could not find its location (is GPS / Location turned on?).';
+  overlay(`<h2>📍 Can't read your location</h2><p>${why}</p>
+    ${state === 'denied' ? `<p class="small"><b>To fix:</b> tap the 🔒 / ⓘ icon next to the address bar → <b>Site settings</b> → set <b>Location</b> to <b>Allow</b>, then reload this page. On a phone also make sure Location is on in the phone's settings.</p>` : `<p class="small">Turn on Location in your device settings and try again.</p>`}
+    ${inIframe ? '<p class="small muted">Tip: if you opened this inside another page or app preview, open the link directly in Chrome/Safari.</p>' : ''}
+    <p class="small muted">You can always use <b>Choose on map</b> to mark your exact spot instead.</p><button class="btn" onclick="closeOverlay()">OK</button>`);
+}
+const inIframe = window.self !== window.top;
 // Drop-a-pin: lets the user mark any spot (their own building/house) exactly, even when no map database lists it.
 function pickOnMap(i) {
   const ref = P.stops[i].lat != null ? P.stops[i] : i === 0 ? P.cur : (P.stops[0].lat != null ? P.stops[0] : P.cur);
@@ -87,7 +97,7 @@ function pickOnMap(i) {
   $('#pl').oninput = () => { $('#pl').dataset.edited = '1'; };
   map.on('moveend', h); h();
   $('#bk').onclick = () => { map.off('moveend', h); passengerWhere(); };
-  $('#jm').onclick = () => { toast('📍 Detecting your live location…'); (navigator.geolocation || { getCurrentPosition: (a, b) => b() }).getCurrentPosition((x) => { map.setView([x.coords.latitude, x.coords.longitude], 18); }, () => toast(DEMO ? 'Live GPS is blocked in this preview' : 'Could not get your location. Turn on Location for this site.'), { enableHighAccuracy: true, timeout: 12000 }); };
+  $('#jm').onclick = () => { toast('📍 Detecting your live location…'); (navigator.geolocation || { getCurrentPosition: (a, b) => b() }).getCurrentPosition((x) => { map.setView([x.coords.latitude, x.coords.longitude], 18); }, () => locationHelp(), { enableHighAccuracy: true, timeout: 12000 }); };
   $('#cf').onclick = () => { map.off('moveend', h); const p = map.getCenter(); P.stops[i] = { label: ($('#pl').value || 'Selected location').trim(), lat: p.lat, lng: p.lng }; passengerWhere(); };
 }
 

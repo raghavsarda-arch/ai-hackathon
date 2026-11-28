@@ -1,5 +1,6 @@
 {
-  "version": 2,
-  "builds": [{ "src": "server.js", "use": "@vercel/node" }],
-  "routes": [{ "src": "/(.*)", "dest": "server.js" }]
+  "redirects": [
+    { "source": "/", "destination": "https://go-easy-h3jg.onrender.com/demo.html", "permanent": false },
+    { "source": "/(.*)", "destination": "https://go-easy-h3jg.onrender.com/$1", "permanent": false }
+  ]
 }

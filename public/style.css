@@ -68,6 +68,18 @@ h2,h3{margin:0 0 8px}
 .auth{padding:28px 20px;overflow:auto;flex:1}
 .auth .logo{font-size:34px;font-weight:800;color:var(--brand2);text-align:center}
 .pin{width:14px;height:14px;border-radius:50%;border:3px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.5)}
+.aicard{display:flex;gap:12px;align-items:center;margin-top:12px;padding:14px;border-radius:16px;cursor:pointer;color:#fff;background:linear-gradient(135deg,#0b6b3a,#14a85a 60%,#3dd68c)}
+.aicard .aiic{font-size:28px}.aicard .aimic{margin-left:auto;font-size:26px;background:rgba(255,255,255,.2);width:44px;height:44px;border-radius:50%;display:grid;place-items:center}
+.aicard .small{opacity:.9}
+.achat{max-height:34vh;overflow:auto;display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.abub{padding:9px 13px;border-radius:16px;max-width:88%;font-size:14.5px}
+.abub.me{align-self:flex-end;background:var(--brand);color:#fff}.abub.ai{align-self:flex-start;background:var(--soft);border:1px solid var(--line)}
+.ai-sugg{border-color:var(--brand2);background:color-mix(in srgb,var(--brand2) 8%,var(--card))}
+.pool{border:1px dashed var(--line)}.pool.on{border:1px solid var(--brand2);background:color-mix(in srgb,var(--brand2) 8%,var(--card))}
+.why summary{cursor:pointer;font-weight:600}.why-list{margin:8px 0;padding-left:18px;font-size:13.5px}
+.wbar{display:grid;grid-template-columns:84px 1fr 46px;gap:8px;align-items:center;font-size:12.5px;margin:3px 0}
+.wbar i{height:7px;border-radius:4px;background:var(--line);overflow:hidden;display:block}.wbar i b{display:block;height:100%;background:var(--brand2)}.wbar em{font-style:normal;text-align:right;color:var(--muted)}
+.safe{border-color:#b7e4c7}
 #splash{position:fixed;inset:0;z-index:9000;background:linear-gradient(160deg,#0b6b3a,#14a85a);display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;transition:opacity .5s}
 #splash.hide{opacity:0;pointer-events:none}
 .splash-logo{font-size:72px;animation:pop .8s ease-out}

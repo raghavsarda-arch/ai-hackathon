@@ -175,6 +175,7 @@ async function boot() {
   if (me.role === 'passenger') {
     socket.on('driver:location', (d) => { if (ride && d.rideId === ride.id) { ride.driver = { ...(ride.driver || {}), lat: d.lat, lng: d.lng }; observeSpeed(d, ride.id + ride.status); mark('driver', d, emoji(VEH[ride.driver.vehicle.type].icon)); updatePassengerEta(); } });
     socket.on('drivers:nearby', showNearby);
+    socket.on('safety:alert', showSafetyAlert);
     const a = await api('/rides/active'); ride = a.ride;
     ride ? passengerRide() : passengerHome();
   } else {
@@ -205,6 +206,10 @@ function onRideUpdate(r) {
     toast(r.status === 'completed' ? '✅ Ride completed' : 'Ride cancelled'); closeOverlay(); D.offers = []; return driverHome();
   }
   ride = r;
+  if (me.role === 'passenger' && r.safety && r.safety.contactsNotified && !(prev && prev.safety && prev.safety.contactsNotified)) {
+    if ($('#overlay').dataset.safety) { closeOverlay(); delete $('#overlay').dataset.safety; }
+    const ce = r.safety.events.filter((x) => x.type === 'contacts').pop(); if (ce) toast('🛡️ ' + ce.msg);
+  }
   if (prev && prev.status !== r.status && me.role === 'passenger') toast({ matched: '🎉 Driver found!', arriving: 'Driver is on the way', arrived: 'Your driver has arrived — share the OTP', in_trip: 'Trip started', payment: 'Trip ended — time to pay' }[r.status] || '');
   me.role === 'passenger' ? passengerRide() : driverTrip();
 }
@@ -244,11 +249,13 @@ async function passengerHome() {
   try { P.recents = (await api('/places')).places; } catch {}
   ROOT.innerHTML = `<div class="top"><div class="row"><div class="logo">Go Easy</div><span class="small">${me.avatar || '👤'} ${esc(me.name)}</span></div><div class="sub">📍 <span id="loc">${esc(P.cur ? P.cur.label : 'Locating you…')}</span></div></div>
     <div class="content"><div class="where" id="wh">🔍 Where to?</div>
+    <div class="aicard" id="ai"><span class="aiic">✨</span><div><b>Ask Go Easy AI</b><div class="small">Say or type where you want to go: English, हिन्दी, ಕನ್ನಡ</div></div><span class="aimic">🎤</span></div>
     <h3 style="margin-top:18px">${P.recents.length ? 'Recent & saved places' : 'No saved places yet'}</h3>
     ${P.recents.map((p, i) => `<div class="place" data-i="${i}"><div class="pi">🕘</div><div><b>${esc(p.label.split(',')[0])}</b><div class="small muted">${esc(p.label)}</div></div></div>`).join('')}
     <p class="small muted" style="margin-top:14px">Your trips will appear here after you ride.</p></div>${pNav('home')}`;
   bindPNav();
   $('#wh').onclick = () => passengerWhere();
+  $('#ai').onclick = () => openAssistant();
   ROOT.querySelectorAll('.place').forEach((el) => el.onclick = () => { const p = P.recents[+el.dataset.i]; P.stops[P.stops.length - 1] = { ...p }; passengerWhere(); });
   if (!P.cur) { P.cur = await locate(); const l = $('#loc'); if (l) l.textContent = P.cur ? P.cur.label : 'Location unavailable — set pickup manually'; }
 }
@@ -296,19 +303,33 @@ async function passengerVehicles() {
   ROOT.innerHTML = `<div class="top"><div class="row"><button id="bk" style="background:none;border:0;color:#fff;font-size:22px;padding:0">←</button><div class="logo" style="font-size:18px">Choose a ride</div><span></span></div></div><div class="mapbox" id="mb"></div><div class="sheet"><div class="spin"></div><p class="muted" style="text-align:center">Calculating fares…</p></div>`;
   $('#bk').onclick = passengerWhere; placeMap($('#mb')); clearMap(); drawStops(P.stops);
   try { P.quote = await api('/fare', 'POST', { points: P.stops.map((s) => ({ lat: s.lat, lng: s.lng })) }); } catch (e) { toast(e.message); return passengerWhere(); }
-  drawRoute(P.quote.geometry); renderVehicles();
+  drawRoute(P.quote.geometry); renderVehicles(); loadPickupSuggestion();
+}
+// AI smart pickup: look for a nearby main road where the driver can reach the passenger faster than in a narrow lane
+async function loadPickupSuggestion() {
+  const s = P.stops[0], key = s.lat.toFixed(4) + ',' + s.lng.toFixed(4);
+  if (P.suggKey === key) return; P.suggKey = key; P.sugg = null;
+  try {
+    const r = await api(`/pickup/suggest?lat=${s.lat}&lng=${s.lng}`);
+    if (P.suggKey === key && r.suggest && $('.sheet') && P.quote) { P.sugg = r.suggest; renderVehicles(); }
+  } catch {}
 }
 function renderVehicles() {
-  const q = P.quote, sel = q.fares[P.vtype];
+  const q = P.quote, sel = q.fares[P.vtype], pd = P.pool && q.pool ? q.pool.discountPct : 0, fareOf = (v) => Math.round(v.fare * (1 - pd / 100));
+  const sg = P.sugg;
   ROOT.querySelector('.sheet').innerHTML = `<div class="row"><b>${q.km} km · ~${q.min} min</b>${q.surge > 1 ? `<span class="tag" style="background:#fef0c7">⚡ ${q.surge}× demand</span>` : ''}</div>
-    ${Object.entries(q.fares).map(([k, v]) => `<div class="vopt ${P.vtype === k ? 'sel' : ''}" data-v="${k}"><span class="ic">${v.icon}</span><div class="g"><b>${v.label}</b><div class="small muted">${v.seats} seat${v.seats > 1 ? 's' : ''} · ${v.eta}</div></div><span class="price">${inr(v.fare)}</span></div>`).join('')}
+    ${sg ? `<div class="card ai-sugg"><b>🧠 Smarter pickup spot</b><div class="small" style="margin:4px 0 8px">Meet at <b>${esc(sg.label)}</b>, a ${sg.walkMin}-min walk (${sg.walkM} m). ${sg.onLane ? 'Your pin is on a narrow lane, so drivers usually lose time finding you. ' : ''}AI estimates your pickup will be ~${sg.saveMin} min faster.</div><div class="row" style="gap:8px"><button class="btn" id="sgu" style="margin:0">Use this spot</button><button class="btn light" id="sgk" style="margin:0">Keep mine</button></div></div>` : ''}
+    ${Object.entries(q.fares).map(([k, v]) => `<div class="vopt ${P.vtype === k ? 'sel' : ''}" data-v="${k}"><span class="ic">${v.icon}</span><div class="g"><b>${v.label}</b><div class="small muted">${v.seats} seat${v.seats > 1 ? 's' : ''} · ${v.eta}</div></div><span class="price">${pd ? `<s class="muted small">${inr(v.fare)}</s> ` : ''}${inr(fareOf(v))}</span></div>`).join('')}
+    ${q.pool ? `<div class="card pool ${P.pool ? 'on' : ''}"><div class="row"><div><b>👥 Share your ride, save ${q.pool.discountPct}%</b><div class="small muted">AI found ${esc(q.pool.rider.name)} ${q.pool.rider.avatar}: ${q.pool.overlapPct}% of your route is the same. Demo co-rider.</div></div><button class="btn ${P.pool ? '' : 'light'}" id="pool" style="width:auto;margin:0;padding:8px 14px">${P.pool ? 'On' : 'Off'}</button></div></div>` : ''}
     <div class="seg"><button data-p="cash" class="${P.payment === 'cash' ? 'on' : ''}">💵 Cash</button><button data-p="online" class="${P.payment === 'online' ? 'on' : ''}">📱 Online (QR)</button></div>
-    <button class="btn" id="book">Book ${esc(sel.label)} · ${inr(sel.fare)}</button>${q.source === 'estimate' ? '<p class="small muted">Road routing unavailable — distance estimated.</p>' : ''}`;
+    <button class="btn" id="book">Book ${esc(sel.label)} · ${inr(fareOf(sel))}${pd ? ' (pool)' : ''}</button>${q.source === 'estimate' ? '<p class="small muted">Road routing unavailable — distance estimated.</p>' : ''}`;
   ROOT.querySelectorAll('.vopt').forEach((v) => v.onclick = () => { P.vtype = v.dataset.v; renderVehicles(); });
   ROOT.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { P.payment = b.dataset.p; renderVehicles(); });
+  const pl = $('#pool'); if (pl) pl.onclick = () => { P.pool = !P.pool; renderVehicles(); };
+  const sgu = $('#sgu'); if (sgu) { sgu.onclick = () => { P.stops[0] = { label: sg.label + ' (suggested pickup)', lat: sg.lat, lng: sg.lng }; P.suggKey = sg.lat.toFixed(4) + ',' + sg.lng.toFixed(4); P.sugg = null; passengerVehicles(); }; $('#sgk').onclick = () => { P.sugg = null; renderVehicles(); }; }
   $('#book').onclick = async () => {
     $('#book').disabled = true;
-    try { ride = (await api('/rides', 'POST', { stops: P.stops, vehicleType: P.vtype, payment: P.payment })).ride; P.stops = [{ label: '', lat: null, lng: null }, { label: '', lat: null, lng: null }]; P.cur && (P.stops[0] = { ...P.cur }); passengerRide(); }
+    try { ride = (await api('/rides', 'POST', { stops: P.stops, vehicleType: P.vtype, payment: P.payment, pool: !!(P.pool && q.pool) })).ride; P.pool = false; P.suggKey = null; P.stops = [{ label: '', lat: null, lng: null }, { label: '', lat: null, lng: null }]; P.cur && (P.stops[0] = { ...P.cur }); passengerRide(); }
     catch (e) { toast(e.message); $('#book').disabled = false; }
   };
 }
@@ -329,9 +350,26 @@ function passengerRide() {
     if (r.status === 'payment') body += `<div class="card" style="margin-top:8px"><div class="row"><b>Amount to pay</b><span class="price">${inr(r.fare)}</span></div><p class="small muted">${r.payment === 'online' ? 'Scan the QR code shown on your driver’s phone to pay online.' : 'Please pay your driver in cash.'}</p></div>`;
     body += `<div class="card row" style="margin-top:8px"><div><b>${d.avatar ? d.avatar + ' ' : ''}${esc(d.name)}</b> ${d.rating ? '★ ' + d.rating : ''}${d.gender === 'female' ? ' <span class="tag ok">Women driver</span>' : ''}<div class="small">📞 <a href="tel:${esc(d.phone)}">${esc(d.phone)}</a></div><div class="small muted">${esc(d.vehicle.model)} · ${esc(d.vehicle.plate)}${d.trips ? ' · ' + d.trips + ' trips' : ''}</div></div>${d.vehicle.photo ? `<img class="vphoto" src="${d.vehicle.photo}">` : `<div class="vphoto">${VEH[d.vehicle.type].icon}</div>`}</div>`;
   }
+  if (d && r.match && ['matched', 'arriving', 'arrived', 'in_trip'].includes(r.status)) {
+    const MAXP = { proximity: 40, rating: 25, acceptance: 15, experience: 10, fit: 10 }, NAMEP = { proximity: 'Closeness', rating: 'Rating', acceptance: 'Reliability', experience: 'Experience', fit: 'Vehicle fit' };
+    body += `<details class="card why" ${P.whyOpen ? 'open' : ''}><summary>🧠 Why this driver? <b>${r.match.score}/100</b></summary>
+      <ul class="why-list">${r.match.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+      ${Object.entries(r.match.parts).map(([k, v]) => `<div class="wbar"><span>${NAMEP[k]}</span><i><b style="width:${Math.round(v / MAXP[k] * 100)}%"></b></i><em>${v}/${MAXP[k]}</em></div>`).join('')}
+      <div class="small muted" style="margin-top:6px">AI compared ${r.match.total} nearby driver${r.match.total === 1 ? '' : 's'}: ${r.match.considered.map((c) => `${esc(c.name.split(' ')[0])} ${c.score}${c.chosen ? ' ✔' : ''}`).join(' · ')}</div></details>`;
+  }
+  if (r.isPool && r.pool) body += `<div class="card pool on"><b>👥 Sharing with ${esc(r.pool.rider.name)} ${r.pool.rider.avatar}</b><div class="small muted">${r.pool.overlapPct}% of your route is the same · you save ${inr((r.fareSolo || r.fare) - r.fare)} (demo co-rider)</div></div>`;
+  if (['matched', 'arriving', 'arrived', 'in_trip'].includes(r.status)) {
+    const sf = r.safety, ev = sf ? sf.events.slice(-2) : [], tc = me.trusted;
+    body += `<div class="card safe"><div class="row"><div><b>🛡️ Safety Guardian ${sf && sf.level !== 'ok' ? `<span class="tag bad">${sf.level}</span>` : '<span class="tag ok">watching</span>'}</b><div class="small muted">AI monitors your route and stops. ${tc ? 'Trusted contact: ' + esc(tc.name) : 'Add a trusted contact in Settings.'}</div></div></div>
+      ${ev.map((e) => `<div class="small" style="margin-top:4px">• ${esc(e.msg)}</div>`).join('')}
+      <div class="row" style="gap:8px;margin-top:8px"><button class="btn light" id="shr" style="margin:0">🔗 Share trip</button><button class="btn red" id="sos" style="margin:0">🆘 SOS</button></div></div>`;
+  }
   body += `<div class="kv small" style="margin-top:6px"><span>Fare</span><b>${inr(r.fare)} · ${r.payment}</b><span>Distance</span><span>${r.km} km</span></div>`;
   if (['requested', 'matched', 'arriving', 'arrived'].includes(r.status)) body += `<button class="btn red" id="cx">Cancel ride</button>`;
   $('#sh').innerHTML = body;
+  const wy = $('.why'); if (wy) wy.ontoggle = () => { P.whyOpen = wy.open; };
+  const shr = $('#shr'); if (shr) shr.onclick = async () => { const url = `${location.origin}/track.html?ride=${r.id}&key=${r.shareKey}`; try { if (navigator.share) await navigator.share({ title: 'Follow my Go Easy trip', url }); else { await navigator.clipboard.writeText(url); toast('Tracking link copied. Send it to someone you trust.'); } } catch { prompt('Copy this tracking link:', url); } };
+  const sos = $('#sos'); if (sos) sos.onclick = async () => { if (confirm('Send an SOS alert with your live location to your trusted contact?')) try { await api(`/rides/${r.id}/safety`, 'POST', { action: 'sos' }); toast('🆘 SOS sent'); } catch (e) { toast(e.message); } };
   const c = $('#cx'); if (c) c.onclick = async () => { if (confirm('Cancel this ride?')) try { await api(`/rides/${r.id}/cancel`, 'POST'); } catch (e) { toast(e.message); } };
   if (d && d.lat != null) { mark('driver', d, emoji(VEH[d.vehicle.type].icon)); updatePassengerEta(); }
 }
@@ -416,10 +454,72 @@ function passengerSettings() {
   parkMap(); ROOT.innerHTML = `<div class="top"><div class="logo">Settings</div></div><div class="content">
     <div class="card"><h3>${esc(me.name)}</h3><div class="kv"><span>Phone</span><span>${esc(me.phone)}</span><span>Email</span><span>${esc(me.email)}</span><span>Rating</span><span>${me.rating ? '★ ' + me.rating : 'New'}</span><span>Trips</span><span>${me.trips}</span><span>Ride OTP</span><b>${esc(me.otp)}</b></div><p class="small muted">Your OTP stays the same for every ride.</p></div>
     <div class="card"><h3>Edit profile</h3><input id="en" value="${esc(me.name)}"><input id="ep" value="${esc(me.phone)}"><button class="btn" id="sv">Save changes</button></div>
+    <div class="card"><h3>🛡️ Trusted contact</h3><p class="small muted">If the Safety Guardian flags your trip and you don't respond, or you press SOS, this person gets a live tracking link.</p><input id="tn" placeholder="Name (e.g. Mom)" value="${esc(me.trusted ? me.trusted.name : '')}"><input id="tp" placeholder="10-digit mobile number" inputmode="numeric" maxlength="10" value="${esc(me.trusted ? me.trusted.phone : '')}"><button class="btn" id="tsv">Save trusted contact</button></div>
     <div class="card"><h3>Help & support</h3><p class="small muted">Payment problem, lost item or safety concern? Email support@goeasy.example or call 1800-000-000 (demo).</p></div>
     <button class="btn red" id="lo">Log out</button></div>${pNav('set')}`;
   bindPNav(); $('#lo').onclick = logout;
   $('#sv').onclick = async () => { try { me = (await api('/me', 'PUT', { name: $('#en').value, phone: $('#ep').value })).user; toast('Profile updated'); } catch (e) { toast(e.message); } };
+  $('#tsv').onclick = async () => { try { me = (await api('/me', 'PUT', { trusted: { name: $('#tn').value, phone: $('#tp').value } })).user; toast(me.trusted ? 'Trusted contact saved' : 'Enter a name and a valid 10-digit mobile number'); } catch (e) { toast(e.message); } };
+}
+
+/* ---------- AI Safety Guardian: the server flags route deviation / long stops; the passenger confirms or escalates ---------- */
+function showSafetyAlert(a) {
+  if (!ride || a.rideId !== ride.id) return;
+  const total = Math.max(1000, a.expiresAt - Date.now());
+  overlay(`<h2>🛡️ Safety check</h2><p style="font-size:16px">${esc(a.message)}</p><p><b>Are you okay?</b></p><div class="timer"><i id="sbar" style="width:100%"></i></div>
+    <p class="small muted">If you don't respond, we automatically alert your trusted contact with a live tracking link.</p>
+    <div class="row" style="gap:10px"><button class="btn red" id="s2">🆘 I need help</button><button class="btn" id="s1">I'm safe</button></div>`);
+  $('#overlay').dataset.safety = '1';
+  const h = setInterval(() => { const b = $('#sbar'); if (!b) return clearInterval(h); b.style.width = Math.max(0, (a.expiresAt - Date.now()) / total * 100) + '%'; }, 250);
+  const send = async (action) => { clearInterval(h); closeOverlay(); try { await api(`/rides/${a.rideId}/safety`, 'POST', { action }); toast(action === 'safe' ? 'Glad you are safe. Monitoring continues.' : '🆘 Alert sent to your trusted contact'); } catch (e) { toast(e.message); } };
+  $('#s1').onclick = () => send('safe'); $('#s2').onclick = () => send('sos');
+}
+
+/* ---------- AI ride assistant: type or speak a booking in English / Hindi / Kannada ---------- */
+const AI = { lang: 'en' };
+const AI_EX = { en: ['Auto for women to Indiranagar', 'Book a cab from MG Road to the airport', 'Bike to Koramangala'], hi: ['इंदिरानगर तक ऑटो चाहिए', 'एमजी रोड से कोरमंगला तक कैब'], kn: ['ಇಂದಿರಾನಗರಕ್ಕೆ ಆಟೋ ಬೇಕು', 'ಕೋರಮಂಗಲಕ್ಕೆ ಬೈಕ್'] };
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+function openAssistant() {
+  overlay(`<div class="row"><h2 style="margin:0">✨ Go Easy AI</h2><button class="iconbtn" id="acl">✕</button></div>
+    <p class="small muted" style="margin:4px 0 8px">Tell me where you want to go and which vehicle. I'll set up the booking.</p>
+    <div class="seg" id="al">${[['en', 'English'], ['hi', 'हिन्दी'], ['kn', 'ಕನ್ನಡ']].map(([k, l]) => `<button data-l="${k}" class="${AI.lang === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div id="achat" class="achat"><div class="abub ai">Hi ${esc(me ? me.name : '')}! Where would you like to go?</div></div>
+    <div class="chips" id="aex">${AI_EX[AI.lang].map((t) => `<button>${esc(t)}</button>`).join('')}</div>
+    <div class="row" style="gap:8px"><input id="atx" placeholder="Type here…" style="flex:1;margin:0"><button class="iconbtn" id="amic" title="Speak">🎤</button><button class="iconbtn" id="asend">➤</button></div>`);
+  $('#acl').onclick = closeOverlay;
+  $('#al').querySelectorAll('button').forEach((b) => b.onclick = () => { AI.lang = b.dataset.l; openAssistant(); });
+  $('#aex').querySelectorAll('button').forEach((b) => b.onclick = () => aiSend(b.textContent));
+  $('#asend').onclick = () => aiSend($('#atx').value);
+  $('#atx').onkeydown = (e) => { if (e.key === 'Enter') aiSend($('#atx').value); };
+  $('#amic').onclick = () => {
+    if (!SpeechRec) return toast('Voice input is not supported in this browser. Try Chrome, or type instead.');
+    const rec = new SpeechRec(); rec.lang = { en: 'en-IN', hi: 'hi-IN', kn: 'kn-IN' }[AI.lang]; rec.interimResults = false;
+    $('#amic').textContent = '🔴'; rec.onresult = (e) => { const t = e.results[0][0].transcript; $('#atx').value = t; aiSend(t, true); };
+    rec.onerror = () => toast('Could not hear you. Please try again or type.'); rec.onend = () => { const m = $('#amic'); if (m) m.textContent = '🎤'; };
+    try { rec.start(); } catch {}
+  };
+}
+function aiBubble(cls, html) { const c = $('#achat'); if (!c) return null; const d = document.createElement('div'); d.className = 'abub ' + cls; d.innerHTML = html; c.appendChild(d); c.scrollTop = c.scrollHeight; return d; }
+async function aiSend(text, spoken) {
+  text = (text || '').trim(); if (!text) return;
+  $('#atx').value = ''; aiBubble('me', esc(text)); const wait = aiBubble('ai', '<span class="muted">Thinking…</span>');
+  try {
+    const r = await api('/ai/assist', 'POST', { text, lang: AI.lang, city: (P.cur && P.cur.label) || '' });
+    wait.innerHTML = esc(r.reply || 'Okay.') + (r.source === 'claude' ? '' : '');
+    if (spoken && 'speechSynthesis' in window) { const u = new SpeechSynthesisUtterance(r.reply || ''); u.lang = { en: 'en-IN', hi: 'hi-IN', kn: 'kn-IN' }[AI.lang]; speechSynthesis.speak(u); }
+    if (r.intent === 'book' && r.drop) {
+      const w2 = aiBubble('ai', '<span class="muted">Finding the places…</span>');
+      const ref = P.cur || { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
+      let pick = r.pickup && r.pickup !== 'current' ? (await geocode(r.pickup, ref))[0] : (P.cur ? { ...P.cur } : null);
+      if (!pick && P.cur) pick = { ...P.cur };
+      const drop = (await geocode(r.drop, pick || ref))[0];
+      if (!pick) { w2.textContent = 'I need your pickup spot. Turn on live location or tell me where to start.'; return; }
+      if (!drop) { w2.textContent = `I couldn't find “${r.drop}”. Try a nearby landmark, or use Where to? and Choose on map.`; return; }
+      const vt = r.vehicle || P.vtype || 'auto', vl = (VEH[vt] || {}).label || vt;
+      w2.innerHTML = `<b>${esc(vl)}</b><br>📍 ${esc(pick.label)}<br>🏁 ${esc(drop.label)}${r.when ? `<br><span class="small muted">You said “${esc(r.when)}”. Scheduled rides aren't available yet, so I'll book for now.</span>` : ''}<br><button class="btn" id="abook" style="margin-top:8px">See fare & book</button>`;
+      $('#abook').onclick = () => { P.stops = [{ label: pick.label, lat: pick.lat, lng: pick.lng }, { label: drop.label, lat: drop.lat, lng: drop.lng }]; P.vtype = vt; closeOverlay(); passengerVehicles(); };
+    }
+  } catch (e) { wait.textContent = e.message; }
 }
 
 /* ================= DRIVER ================= */
@@ -465,7 +565,7 @@ function showOffer() {
   D.offers = D.offers.filter((o) => o.expiresAt > Date.now());
   if ((!D.online && !DEMO) || ride || !D.offers.length) { if ($('#overlay').dataset.offer) { closeOverlay(); delete $('#overlay').dataset.offer; } return; }
   const o = D.offers[0], tot = 20000;
-  overlay(`<div class="row"><h2 style="margin:0">🔔 New ride request</h2><span class="tag">${VEH[o.vehicleType].icon} ${VEH[o.vehicleType].label}</span></div>
+  overlay(`<div class="row"><h2 style="margin:0">🔔 New ride request</h2><span class="tag">${VEH[o.vehicleType].icon} ${VEH[o.vehicleType].label}${o.pool ? ' · 👥 Pool' : ''}</span></div>
     <div class="timer"><i id="tbar" style="width:100%"></i></div>
     <div class="kv" style="margin:10px 0"><span>Pickup</span><b>${esc(o.stops[0].label)}</b>${o.stops.slice(1, -1).map((s, i) => `<span>Stop ${i + 1}</span><span>${esc(s.label)}</span>`).join('')}<span>Drop</span><b>${esc(o.stops[o.stops.length - 1].label)}</b>
     <span>Distance</span><b>${o.km} km${o.distToPickup != null ? ` <span class="muted small">(${o.distToPickup} km to pickup)</span>` : ''}</b><span>Payment</span><span>${o.payment}</span></div>
@@ -486,7 +586,7 @@ function driverTrip() {
   const wps = r.stops.slice(1, -1);
   const link = toPickup ? mapsLink(r.stops[0], D.pos) : mapsLink(last, r.stops[0], wps);
   let b = stepBar(r.status) + `<div class="card"><div class="row"><div><b>${esc(p.name)}</b> ${p.rating ? '★ ' + p.rating : ''}<div class="small">📞 <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></div></div><span class="price">${inr(r.fare)}</span></div>
-    <div class="kv small" style="margin-top:8px"><span>Pickup</span><span>${esc(r.stops[0].label)}</span>${wps.map((s, i) => `<span>Stop ${i + 1}</span><span>${esc(s.label)}</span>`).join('')}<span>Drop</span><span>${esc(last.label)}</span><span>Payment</span><span>${r.payment}</span><span>ETA</span><b id="eta">…</b></div></div>`;
+    <div class="kv small" style="margin-top:8px"><span>Pickup</span><span>${esc(r.stops[0].label)}</span>${wps.map((s, i) => `<span>Stop ${i + 1}</span><span>${esc(s.label)}</span>`).join('')}<span>Drop</span><span>${esc(last.label)}</span><span>Payment</span><span>${r.payment}</span>${r.isPool && r.pool ? `<span>Pool</span><span>👥 ${esc(r.pool.rider.name)} joins ~${r.pool.boardsAfterM} m into the trip</span>` : ''}${r.match ? `<span>AI match</span><span>${r.match.score}/100 (${r.match.km} km away)</span>` : ''}<span>ETA</span><b id="eta">…</b></div></div>`;
   if (['matched', 'arriving', 'in_trip'].includes(r.status)) b += `<a class="btn" id="gm" href="${link}" target="_blank" rel="noopener">🧭 Continue with Google Maps</a>`;
   if (['matched', 'arriving'].includes(r.status)) b += `<button class="btn light" id="ar">I've arrived at pickup</button>`;
   if (r.status === 'arrived') b += `<input id="otp" inputmode="numeric" maxlength="4" placeholder="Enter passenger's 4-digit OTP"><button class="btn" id="st">Start ride</button>`;

@@ -33,7 +33,7 @@ const pub = (u) => ({
   id: u.id, name: u.name, role: u.role, phone: u.phone, email: u.email, vehicle: u.vehicle, rating: avgRating(u),
   gender: u.gender || null, avatar: u.avatar || null,
   joinedAt: u.createdAt, trips: tripCount(u),
-  ...(u.role === 'passenger' ? { otp: u.otp, home: u.home || null } : {}),
+  ...(u.role === 'passenger' ? { otp: u.otp, home: u.home || null, trusted: u.trusted || null } : {}),
   ...(u.role === 'driver' ? { pos: (({ lat, lng }) => (lat != null ? { lat, lng } : null))(driverState.get(u.id) || {}) } : {}),
 });
 const haversine = (a, b) => {
@@ -163,7 +163,7 @@ function seedFleet() {
         feedback: [0, 1, 2].map((k) => { const f = FEED[(n + k) % FEED.length]; return { rideId: 'seed', stars: f[0], comment: f[1], problem: '', from: f[2], at: Date.now() - (k + 1) * 3 * 864e5 }; }) };
       db.users[u.id] = u;
     }
-    Object.assign(u, { seedKey: s.key, gender: s.g, avatar: s.g === 'female' ? '👩' : '👨', baseTrips: s.trips, baseEarnings: s.trips * 160 });
+    Object.assign(u, { seedKey: s.key, gender: s.g, avatar: s.g === 'female' ? '👩' : '👨', baseTrips: s.trips, baseEarnings: s.trips * 160, acceptRate: +(0.8 + (s.avg - 4.4) * 0.35).toFixed(2) });
     if (!u.vehicle || u.seedKey !== s.key || u.vehicle.type !== s.v[0]) u.vehicle = { type: s.v[0], model: s.v[1], plate: s.v[2], photo: null };
   });
   save();
@@ -182,7 +182,7 @@ PSEED.forEach((s) => {
   const email = s.key === 'anita' ? 'demo.passenger@goeasy.demo' : `pax.${s.key}@goeasy.demo`;
   let u = Object.values(db.users).find((x) => x.email === email);
   if (!u) { const four = Math.round((5 - s.avg) * 20); u = { id: id(), email, pw: hashPw(id()), role: 'passenger', ratings: Array.from({ length: 20 }, (_, i) => (i < four ? 4 : 5)), feedback: [], createdAt: Date.now() - s.days * 864e5 }; db.users[u.id] = u; }
-  Object.assign(u, { name: s.name, phone: s.phone, otp: s.otp, seedKey: s.key, gender: s.g, avatar: s.g === 'female' ? '👩' : '🧑', baseTrips: s.trips, home: s.home });
+  Object.assign(u, { name: s.name, phone: s.phone, otp: s.otp, seedKey: s.key, gender: s.g, avatar: s.g === 'female' ? '👩' : '🧑', baseTrips: s.trips, home: s.home, trusted: u.trusted || { name: 'Mom', phone: '98111' + String(10000 + PSEED.indexOf(s) * 1111) } });
 });
 save();
 // Put every idle fleet driver near the pickup so a ride can be booked from any location in India.
@@ -230,6 +230,10 @@ app.put('/api/me', auth, (req, res) => {
   const b = req.body || {}, u = req.user;
   if (b.name) u.name = String(b.name).slice(0, 60);
   if (b.phone) u.phone = String(b.phone).slice(0, 20);
+  if (b.trusted !== undefined && u.role === 'passenger') { // emergency contact used by the Safety Guardian
+    const t = b.trusted;
+    u.trusted = t && t.name && /^[6-9]\d{9}$/.test(String(t.phone || '').replace(/\s/g, '')) ? { name: String(t.name).slice(0, 40), phone: String(t.phone).replace(/\s/g, '') } : null;
+  }
   if (u.role === 'driver' && b.vehicle) {
     if (b.vehicle.model) u.vehicle.model = String(b.vehicle.model).slice(0, 40);
     if (b.vehicle.plate) u.vehicle.plate = String(b.vehicle.plate).slice(0, 15).toUpperCase();
@@ -254,7 +258,7 @@ app.post('/api/fare', auth, async (req, res) => {
   const r = await route(pts);
   const surge = surgeFactor(), fares = {};
   for (const t in VEHICLES) { const q = quoteFor(t, r.km, r.min, surge); fares[t] = { ...VEHICLES[t], fare: q.fare }; }
-  res.json({ km: +r.km.toFixed(1), min: Math.round((r.km / cityKmh('car_nonac')) * 60), geometry: r.geometry, surge, fares, source: r.source });
+  res.json({ km: +r.km.toFixed(1), min: Math.round((r.km / cityKmh('car_nonac')) * 60), geometry: r.geometry, surge, fares, source: r.source, pool: poolOffer(r.geometry, r.km) });
 });
 
 /* ---------- trip lifecycle ----------
@@ -267,7 +271,7 @@ const driverBusy = (did) => Object.values(db.rides).some((r) => r.driverId === d
 function rideView(r, forRole) {
   const d = r.driverId ? db.users[r.driverId] : null, p = db.users[r.passengerId], ds = d && driverState.get(d.id);
   const v = { ...r, offer: undefined };
-  if (forRole === 'driver') delete v.otp;
+  if (forRole === 'driver') { delete v.otp; delete v.shareKey; }
   v.driver = d ? { id: d.id, name: d.name, phone: d.phone, rating: avgRating(d), vehicle: d.vehicle, gender: d.gender || null, avatar: d.avatar || null, trips: tripCount(d), joinedAt: d.createdAt, lat: ds && ds.lat, lng: ds && ds.lng } : null;
   v.passenger = p ? { id: p.id, name: p.name, phone: p.phone, rating: avgRating(p) } : null;
   return v;
@@ -279,7 +283,7 @@ function push(r) {
 function driverOffer(r, did) {
   const ds = driverState.get(did), disp = dispatches.get(r.id);
   return { id: r.id, stops: r.stops, km: r.km, min: r.min, fare: r.fare, vehicleType: r.vehicleType, payment: r.payment, geometry: r.geometry,
-    distToPickup: ds && ds.lat != null ? +haversine(ds, r.stops[0]).toFixed(1) : null, expiresAt: disp.expiresAt, passengerName: db.users[r.passengerId].name };
+    distToPickup: ds && ds.lat != null ? +haversine(ds, r.stops[0]).toFixed(1) : null, expiresAt: disp.expiresAt, passengerName: db.users[r.passengerId].name, pool: r.isPool ? r.pool : null };
 }
 
 /* Matching & dispatch engine */
@@ -338,9 +342,9 @@ const pathPoints = (geo, stepKm) => { // points spaced stepKm apart along a [lat
 };
 async function autoAssign(rideId) {
   const r = db.rides[rideId]; if (!r || r.status !== 'requested' || !FLEET_ON) return false;
-  const pick = Object.values(db.users).filter((u) => u.seedKey && u.role === 'driver' && canServe(u.vehicle.type, r.vehicleType) && !driverBusy(u.id) && !(r.excluded || []).includes(u.id))
-    .map((u) => { const s = driverState.get(u.id); return { u, km: s && s.lat != null ? haversine(s, r.stops[0]) : 99 }; }).sort((a, b) => a.km - b.km)[0];
-  if (!pick) return false;
+  const ranked = rankDrivers(r, true), top = ranked[0]; // best score wins, not just the nearest
+  if (!top) return false;
+  const pick = { u: top.u }; r.match = buildMatch(top, ranked);
   const u = pick.u; stopDispatch(rideId);
   Object.assign(r, { status: 'matched', driverId: u.id, matchedAt: Date.now(), bot: true });
   const ds = driverState.get(u.id) || {};
@@ -358,10 +362,13 @@ function runBot(rideId) {
       const c = db.rides[rideId];
       if (!live(from) && !live('arriving', 'matched', 'in_trip')) return clearInterval(h);
       if (i >= pts.length) { clearInterval(h); return done(); }
-      const a = pts[i], n = pts[Math.min(i + 1, pts.length - 1)], heading = Math.atan2(n.lng - a.lng, n.lat - a.lat) * 180 / Math.PI;
+      let a = pts[i]; const n = pts[Math.min(i + 1, pts.length - 1)];
+      if (c.forceDeviate > 0) { c.forceDeviate--; a = { lat: a.lat + 0.0045, lng: a.lng + 0.003 }; } // demo control: drive off the planned route
+      const heading = Math.atan2(n.lng - a.lng, n.lat - a.lat) * 180 / Math.PI;
       const st = driverState.get(c0.driverId) || {}; Object.assign(st, { lat: a.lat, lng: a.lng, heading, speed: kmh, ts: Date.now(), online: true }); driverState.set(c0.driverId, st);
       const msg = { rideId, lat: a.lat, lng: a.lng, heading, speed: kmh, ts: st.ts };
       io.to('u:' + c.passengerId).emit('driver:location', msg); io.to('u:' + c0.driverId).emit('driver:location', msg);
+      monitorSafety(c, a, kmh);
       i++;
     }, 1000);
   };
@@ -389,8 +396,10 @@ app.post('/api/rides', auth, needRole('passenger'), async (req, res) => {
   const ride = {
     id: id(), passengerId: req.user.id, driverId: null, status: 'requested', stops: pts, vehicleType,
     km: +rt.km.toFixed(1), kmh: cityKmh(vehicleType), min: Math.round((rt.km / cityKmh(vehicleType)) * 60), geometry: rt.geometry, surge, fare: quoteFor(vehicleType, rt.km, rt.min, surge).fare,
-    payment: payment === 'online' ? 'online' : 'cash', otp: req.user.otp, createdAt: Date.now(), paid: false,
+    payment: payment === 'online' ? 'online' : 'cash', otp: req.user.otp, createdAt: Date.now(), paid: false, shareKey: id(),
   };
+  ride.pool = poolOffer(rt.geometry, rt.km); // AI route-overlap match with a co-rider (simulated demo rider)
+  if ((req.body || {}).pool && ride.pool) { ride.isPool = true; ride.fareSolo = ride.fare; ride.fare = Math.round(ride.fare * (1 - ride.pool.discountPct / 100)); }
   db.rides[ride.id] = ride; save();
   placeFleet(pts[0]);
   startDispatch(ride);
@@ -447,6 +456,7 @@ app.post('/api/rides/:id/accept', auth, needRole('driver'), async (req, res) => 
   if (r.status !== 'requested' || !disp || !disp.roundDrivers.has(req.user.id)) return res.status(409).json({ error: 'This ride is no longer available' });
   stopDispatch(r.id);
   Object.assign(r, { status: 'matched', driverId: req.user.id, matchedAt: Date.now() });
+  try { r.match = explainMatch(r, req.user.id); } catch (_) {}
   try { // real road route driver -> pickup, shared by both apps so distance/ETA follow the road, not a straight line
     const pr = await route([{ lat: ds.lat, lng: ds.lng }, r.stops[0]]);
     r.pickupGeometry = pr.geometry; r.pickupKm = +pr.km.toFixed(2);
@@ -514,6 +524,173 @@ app.post('/api/rides/:id/rate', auth, (req, res) => {
   save(); res.json({ ok: true });
 });
 
+/* ============ AI FEATURES ============ */
+
+/* ---- 1. Explainable AI driver matching: every candidate gets a transparent score ---- */
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+function scoreDriver(u, r) {
+  const s = driverState.get(u.id), km = s && s.lat != null ? haversine(s, r.stops[0]) : 9;
+  const rating = avgRating(u) || 4.5, trips = tripCount(u), acc = u.acceptRate || 0.9, exact = u.vehicle.type === r.vehicleType;
+  const parts = {
+    proximity: +(clamp01(1 - km / 5) * 40).toFixed(1),
+    rating: +(clamp01((rating - 3.5) / 1.5) * 25).toFixed(1),
+    acceptance: +(clamp01(acc) * 15).toFixed(1),
+    experience: +(clamp01(trips / 800) * 10).toFixed(1),
+    fit: exact ? 10 : 6,
+  };
+  const score = Math.round(Object.values(parts).reduce((a, b) => a + b, 0));
+  const reasons = [`${km.toFixed(1)} km from your pickup`, `${rating}★ average rating`, `${Math.round(acc * 100)}% of ride requests accepted`, `${trips} trips completed`];
+  if (r.vehicleType === 'auto_women' && u.gender === 'female') reasons.push('Women driver, matching your Auto for Women booking');
+  else if (!exact) reasons.push('Higher vehicle category (free upgrade)');
+  return { u, km: +km.toFixed(1), score, parts, reasons, rating, trips };
+}
+function rankDrivers(r, fleetOnly) {
+  return Object.values(db.users).filter((u) => u.role === 'driver' && (!fleetOnly || u.seedKey) && canServe(u.vehicle.type, r.vehicleType) && !driverBusy(u.id) && !(r.excluded || []).includes(u.id)
+    && (() => { const s = driverState.get(u.id); return s && s.lat != null && haversine(s, r.stops[0]) <= 8; })())
+    .map((u) => scoreDriver(u, r)).sort((a, b) => b.score - a.score);
+}
+function buildMatch(top, ranked) {
+  return { score: top.score, parts: top.parts, reasons: top.reasons, km: top.km,
+    considered: ranked.slice(0, 4).map((x) => ({ name: x.u.name, score: x.score, km: x.km, chosen: x.u.id === top.u.id })), total: ranked.length };
+}
+function explainMatch(r, did) {
+  const ranked = rankDrivers(r, false); let top = ranked.find((x) => x.u.id === did);
+  if (!top) { top = scoreDriver(db.users[did], r); ranked.push(top); ranked.sort((a, b) => b.score - a.score); }
+  return buildMatch(top, ranked);
+}
+
+/* ---- 2. AI Safety Guardian: watches live trips for route deviation / long stops, escalates to trusted contacts ---- */
+const safetyState = new Map();
+function distToRouteKm(geo, p) {
+  const kx = 111.32 * Math.cos((p.lat * Math.PI) / 180), ky = 110.57; let best = Infinity;
+  for (let i = 0; i < geo.length - 1; i++) {
+    const ax = (geo[i][1] - p.lng) * kx, ay = (geo[i][0] - p.lat) * ky, bx = (geo[i + 1][1] - p.lng) * kx, by = (geo[i + 1][0] - p.lat) * ky;
+    const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy, t = L ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+function safetyOf(r) { return (r.safety = r.safety || { level: 'ok', events: [] }); }
+function notifyContacts(r, why) {
+  const pax = db.users[r.passengerId], c = pax && pax.trusted, sf = safetyOf(r);
+  const link = `/track.html?ride=${r.id}&key=${r.shareKey}`;
+  if (c) console.log(`[SAFETY] (simulated SMS) to ${c.name} ${c.phone}: ${pax.name} - ${why}. Live trip: ${link}`);
+  sf.events.push({ type: 'contacts', at: Date.now(), msg: c ? `Alert with live tracking link sent to ${c.name} (${c.phone.slice(0, 2)}******${c.phone.slice(-2)})` : 'No trusted contact saved. Add one in Settings.' });
+  sf.contactsNotified = true; sf.trackLink = link;
+}
+function raiseAlert(r, type, msg) {
+  const s = safetyState.get(r.id) || {}; s.last = s.last || {};
+  if (Date.now() - (s.last[type] || 0) < 120000) return; s.last[type] = Date.now(); safetyState.set(r.id, s);
+  const sf = safetyOf(r); sf.level = 'alert'; sf.events.push({ type, at: Date.now(), msg }); sf.pendingUntil = Date.now() + 25000;
+  save(); push(r); io.to('u:' + r.passengerId).emit('safety:alert', { rideId: r.id, type, message: msg, expiresAt: sf.pendingUntil });
+  setTimeout(() => { const c = db.rides[r.id]; if (c && c.safety && c.safety.level === 'alert') { c.safety.level = 'escalated'; notifyContacts(c, 'did not respond to a safety check'); save(); push(c); } }, 25000);
+}
+function monitorSafety(r, pos, speedKmh) {
+  if (!r || r.status !== 'in_trip' || !r.geometry || !validPt(pos)) return;
+  const s = safetyState.get(r.id) || { off: 0, still: 0, last: {} }; safetyState.set(r.id, s);
+  const d = distToRouteKm(r.geometry, pos);
+  s.off = d > 0.25 ? s.off + 1 : 0;
+  if (s.off >= 4) raiseAlert(r, 'deviation', `The vehicle is ${Math.round(d * 1000)} m away from the planned route.`);
+  s.still = (Number(speedKmh) || 0) < 1 ? s.still + 1 : 0;
+  if (s.still >= 60) raiseAlert(r, 'stop', 'The vehicle has been stationary for over a minute during the trip.');
+}
+app.post('/api/rides/:id/safety', auth, needRole('passenger'), (req, res) => {
+  const r = getRide(req, res); if (!r) return;
+  if (r.passengerId !== req.user.id) return res.status(403).json({ error: 'Not your ride' });
+  const sf = safetyOf(r), a = (req.body || {}).action;
+  if (a === 'safe') { sf.level = 'ok'; sf.events.push({ type: 'safe', at: Date.now(), msg: 'Passenger confirmed they are safe' }); }
+  else if (a === 'sos') { sf.level = 'sos'; sf.events.push({ type: 'sos', at: Date.now(), msg: 'SOS pressed by passenger' }); notifyContacts(r, 'pressed SOS'); }
+  else return res.status(400).json({ error: 'Unknown action' });
+  save(); push(r); reply(res, r, 'passenger');
+});
+// Public live-tracking page data for the trusted contact (needs the secret key from the shared link)
+app.get('/api/track/:id', (req, res) => {
+  const r = db.rides[req.params.id];
+  if (!r || !r.shareKey || r.shareKey !== req.query.key) return res.status(404).json({ error: 'Link not valid' });
+  const d = r.driverId ? db.users[r.driverId] : null, ds = d && driverState.get(d.id), p = db.users[r.passengerId];
+  res.json({ status: r.status, rider: p && p.name, stops: r.stops, geometry: r.geometry, safety: r.safety || null,
+    driver: d ? { name: d.name, plate: d.vehicle.plate, model: d.vehicle.model, lat: ds && ds.lat, lng: ds && ds.lng } : null });
+});
+// Presenter control for demo day: make the autopilot driver leave the planned route to trigger the Safety Guardian
+app.post('/api/demo/deviate', (req, res) => {
+  const r = Object.values(db.rides).find((x) => x.bot && x.status === 'in_trip');
+  if (!r) return res.status(404).json({ error: 'No autopilot ride is in progress yet. Start the trip first.' });
+  r.forceDeviate = 20; res.json({ ok: true, rideId: r.id });
+});
+
+/* ---- 3. AI ride assistant (Claude): natural-language / voice booking in English, Hindi, Kannada ---- */
+const AI_KEY = process.env.ANTHROPIC_API_KEY, AI_MODEL = process.env.AI_MODEL || 'claude-haiku-5-5';
+const AI_SYSTEM = `You are the booking assistant inside "Go Easy", an Indian ride-hailing app. The user speaks or types in English, Hindi, Kannada or a mix.
+Reply with ONE JSON object only, no other text:
+{"intent":"book"|"question"|"chat","pickup":string|"current"|null,"drop":string|null,"vehicle":"bike"|"scooty"|"auto"|"auto_women"|"car_nonac"|"car_ac"|"cab_xl"|null,"when":string|null,"reply":string}
+Rules: keep place names exactly as the user said them (do not translate), and add the city only if the user said it. Use "current" for pickup when they say from here / my location or do not mention a pickup. Use vehicle "auto_women" when they ask for women drivers / ladies / safe auto for women. "when" is the time they mention (e.g. "6 pm") or null. "reply" is one short friendly sentence in the user's own language confirming what you understood, or answering their question (fares are in rupees; fare = base + distance + time, higher with demand/surge). Never invent a place the user did not mention.`;
+async function claudeJSON(system, user) {
+  const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': AI_KEY, 'anthropic-version': '2023-06-01' },
+    body: JSON.stringify({ model: AI_MODEL, max_tokens: 400, system, messages: [{ role: 'user', content: user }] }), signal: AbortSignal.timeout(12000) });
+  const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'AI error');
+  const t = (j.content || []).map((c) => c.text || '').join(''), m = t.match(/\{[\s\S]*\}/); return JSON.parse(m[0]);
+}
+function ruleParse(text, lang) { // offline fallback so the assistant still works without an API key
+  const t = text.trim(), low = t.toLowerCase();
+  let vehicle = null;
+  if (/women|ladies|lady|महिला|ಮಹಿಳ/.test(low)) vehicle = 'auto_women'; else if (/cab xl|\bxl\b|6 seater|innova|एक्सएल/.test(low)) vehicle = 'cab_xl';
+  else if (/\bac\b|a\/c|एसी|ಎಸಿ/.test(low)) vehicle = 'car_ac'; else if (/bike|बाइक|ಬೈಕ್/.test(low)) vehicle = 'bike'; else if (/scooty|scooter|स्कूटी/.test(low)) vehicle = 'scooty';
+  else if (/auto|ऑटो|ऑटोरिक्शा|ಆಟೋ/.test(low)) vehicle = 'auto'; else if (/\bcar\b|\bcab\b|taxi|कार|कैब|ಕಾರ್/.test(low)) vehicle = 'car_nonac';
+  const strip = (s) => (s || '').replace(/\s+(?:at|by|around)\s+\d.*$/i, '').replace(/\s*(?:please|plz|चाहिए|चाहिये)\s*$/i, '').trim();
+  let m = t.match(/from\s+(.+?)\s+to\s+(.+)$/i) || t.match(/(.+?)\s+से\s+(.+?)\s*(?:तक|जाना|जाने|के लिए|चाहिए|$)/);
+  let pickup = 'current', drop = null;
+  if (m) { pickup = strip(m[1]).replace(/^(?:book|get|need|want|an?|me|ek)\s+(?:an?\s+)?(?:auto|cab|car|bike|scooty|taxi)?\s*/i, '') || 'current'; drop = strip(m[2]); }
+  else { const d = t.match(/\bto\s+(.+)$/i) || t.match(/(.+?)\s*(?:तक|जाना है|जाना|जाने|के लिए)(?:\s|$)/) || t.match(/(.+?)\s*(?:ಗೆ|ಕ್ಕೆ)(?:\s|$)/); if (d) drop = strip(d[1]).replace(/^(?:मुझे|मुझको|हमें|ಮುಂದೆ)\s+/, '').replace(/\s*(?:ऑटो|कार|कैब|बाइक|ಆಟೋ).*$/, '').trim() || null; }
+  const when = (t.match(/\b(?:at|by|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i) || [])[1] || null;
+  const vl = vehicle ? VEHICLES[vehicle].label : 'ride', to = drop || '…';
+  const reply = lang === 'hi' ? `ठीक है! ${to} के लिए ${vl} बुक कर रहा हूँ।` : lang === 'kn' ? `ಸರಿ! ${to} ಗೆ ${vl} ಬುಕ್ ಮಾಡುತ್ತಿದ್ದೇನೆ.` : drop ? `Got it! ${vl} to ${to}.` : 'Tell me where you want to go, for example "Auto for women to Indiranagar".';
+  return { intent: drop ? 'book' : 'chat', pickup, drop, vehicle, when, reply };
+}
+app.post('/api/ai/assist', auth, async (req, res) => {
+  const b = req.body || {}, text = String(b.text || '').slice(0, 300), lang = ['en', 'hi', 'kn'].includes(b.lang) ? b.lang : 'en';
+  if (!text.trim()) return res.status(400).json({ error: 'Say or type something first' });
+  let out, source = 'rules';
+  if (AI_KEY) { try { out = await claudeJSON(AI_SYSTEM, `City context: ${String(b.city || 'unknown').slice(0, 40)}\nUser message: ${text}`); source = 'claude'; } catch (e) { console.log('AI error:', e.message); } }
+  if (!out) out = ruleParse(text, lang);
+  if (out.vehicle && !VEHICLES[out.vehicle]) out.vehicle = null;
+  res.json({ intent: out.intent || 'chat', pickup: out.pickup || 'current', drop: out.drop || null, vehicle: out.vehicle || null, when: out.when || null, reply: String(out.reply || '').slice(0, 300), source });
+});
+
+/* ---- 4. Smart pickup spot: suggest a nearby main-road meeting point so the driver reaches you faster ---- */
+const pickupCache = new Map();
+app.get('/api/pickup/suggest', auth, async (req, res) => {
+  const lat = +req.query.lat, lng = +req.query.lng; if (!validPt({ lat, lng })) return res.status(400).json({ error: 'Bad location' });
+  const key = lat.toFixed(4) + ',' + lng.toFixed(4); if (pickupCache.has(key)) return res.json(pickupCache.get(key));
+  const near = async (tag, radiusKm, limit) => { // OpenStreetMap road lookup around a point (Photon)
+    try { const r = await fetch(`https://photon.komoot.io/reverse?lon=${lng}&lat=${lat}&radius=${radiusKm}&limit=${limit}&osm_tag=${encodeURIComponent(tag)}`, { headers: { 'User-Agent': 'GoEasyDemo/1.0' }, signal: AbortSignal.timeout(10000) }); const j = await r.json(); return (j.features || []).filter((f) => f.properties.name); }
+    catch (_) { return null; }
+  };
+  const MAIN = ['highway:primary', 'highway:secondary', 'highway:tertiary'];
+  const [lane, ...mains] = await Promise.all([near('highway:residential', 0.04, 3), ...MAIN.map((t) => near(t, 0.25, 12))]);
+  let out;
+  if (mains.every((m) => m === null)) return res.json({ suggest: null, why: 'service unavailable' });
+  let best = null;
+  for (const f of mains.flatMap((m) => m || [])) { const [ln, la] = f.geometry.coordinates, d = haversine({ lat, lng }, { lat: la, lng: ln }); if (!best || d < best.d) best = { d, lat: la, lng: ln, name: f.properties.name }; }
+  const walkM = best ? Math.round(best.d * 1000) : 0, onLane = !!(lane && lane.length);
+  // Only suggest a move when the pin is on a side lane and a main road is a short walk away
+  if (!best || !onLane || walkM < 60 || walkM > 250) out = { suggest: null, why: onLane ? 'no main road within a short walk' : 'current spot is fine' };
+  else {
+    let sl = best.lat, sn = best.lng;
+    try { const o = await (await fetch(`https://router.project-osrm.org/nearest/v1/driving/${sn},${sl}`, { signal: AbortSignal.timeout(4000) })).json(); if (o.waypoints && o.waypoints[0]) { sn = o.waypoints[0].location[0]; sl = o.waypoints[0].location[1]; } } catch (_) {}
+    out = { suggest: { lat: sl, lng: sn, label: best.name, walkM, walkMin: Math.max(1, Math.round(walkM / 80)), saveMin: 3, onLane: true } };
+  }  pickupCache.set(key, out); res.json(out);
+});
+/* ---- 5. Ride pooling: AI route-overlap matching with a co-rider (demo co-rider is simulated) ---- */
+const POOL_RIDERS = [{ name: 'Rohan', avatar: '🧑' }, { name: 'Priya', avatar: '👩' }, { name: 'Arjun', avatar: '🧑' }, { name: 'Sneha', avatar: '👩' }, { name: 'Imran', avatar: '🧑' }, { name: 'Meera', avatar: '👩' }];
+function poolOffer(geo, km) {
+  if (!geo || geo.length < 3 || km < 2) return null;
+  const cum = [0]; for (let i = 1; i < geo.length; i++) cum.push(cum[i - 1] + haversine({ lat: geo[i - 1][0], lng: geo[i - 1][1] }, { lat: geo[i][0], lng: geo[i][1] }));
+  const total = cum[cum.length - 1]; if (total < 1.5) return null;
+  const h = Math.abs(Math.round(geo[0][0] * 1e4 + geo[0][1] * 1e4)), at = (f) => Math.max(1, cum.findIndex((c) => c >= total * f));
+  const bi = at(0.14 + (h % 9) / 100), di = at(0.84 + (h % 11) / 100), shared = Math.max(0, (cum[di] - cum[bi]) / total), rider = POOL_RIDERS[h % POOL_RIDERS.length];
+  return { discountPct: Math.round(18 + shared * 14), overlapPct: Math.round(shared * 100), rider, boardsAfterM: Math.round(cum[bi] * 1000), leavesBeforeEndM: Math.round((total - cum[di]) * 1000), simulated: true };
+}
+
 /* ---------- realtime ---------- */
 function broadcastDrivers() {
   const list = [...driverState].filter(([did, d]) => d.online && d.lat != null && !driverBusy(did)).map(([did, d]) => ({ id: did, lat: d.lat, lng: d.lng, type: db.users[did].vehicle.type }));
@@ -535,6 +712,7 @@ io.on('connection', (socket) => {
     driverState.set(u.id, st);
     const r = Object.values(db.rides).find((x) => x.driverId === u.id && DRIVER_BUSY.includes(x.status));
     if (r) io.to('u:' + r.passengerId).emit('driver:location', { rideId: r.id, lat: p.lat, lng: p.lng, heading: st.heading, speed: st.speed, ts: st.ts });
+    if (r) monitorSafety(r, p, st.speed);
   });
   socket.on('disconnect', () => {
     if (u.role === 'driver') { const st = driverState.get(u.id); if (st && !driverBusy(u.id)) { st.online = false; broadcastDrivers(); } }

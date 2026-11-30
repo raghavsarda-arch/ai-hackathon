@@ -32,11 +32,19 @@ iframe{border:0;width:100%;flex:1;min-height:0;background:#fff}
 <body>
 <h1>🚖 Go Easy — live demo of both sides</h1>
 <div class="how">1) <b>Passenger</b> (left): pick any passenger profile, then <b>Where to?</b> → pick places anywhere in India (e.g. MG Road → Indiranagar) → choose any vehicle (even <b>Auto for Women</b>) → <b>Book</b>. 2) <b>Drivers</b> (right): the matching driver profile opens automatically with a ride request — or tap any profile yourself to see that driver's complete app. 3) <b>Accept</b>, then follow the steps. Each passenger has their own ride OTP, shown on their profile card and in the ride screen. Keep the driver's screen open while a trip is running.</div>
+<div class="how" style="color:#c7d2e0"><b>🎭 Presenter controls:</b> once a ride is <b>in progress</b> (autopilot driver), press
+  <button id="dev" style="background:#d92d20;color:#fff;border:0;border-radius:8px;padding:5px 10px;cursor:pointer;font:inherit">⚠️ Simulate route deviation</button>
+  to make the vehicle leave the planned route and watch the AI Safety Guardian alert the passenger. <span id="devmsg"></span></div>
 <div class="wrap">
   <div class="col"><b>👤 Passenger</b><div class="phone" id="pp"></div></div>
   <div class="col"><b>🚗 Drivers</b><div class="phone" id="dp"></div></div>
 </div>
 <script>
+document.getElementById('dev').onclick = async () => {
+  const m = document.getElementById('devmsg');
+  try { const r = await fetch('/api/demo/deviate', { method: 'POST' }), j = await r.json(); m.textContent = r.ok ? ' ✔ Vehicle is leaving the route…' : ' ' + (j.error || 'Failed'); } catch { m.textContent = ' Failed'; }
+  setTimeout(() => (m.textContent = ''), 6000);
+};
 const dp = document.getElementById('dp');
 let drivers = [], VEH = {}, current = null, autoFor = new Set();
 const tenure = (t) => { const d = Math.floor((Date.now() - t) / 864e5); return d >= 365 ? (d / 365).toFixed(1) + ' yrs' : d >= 30 ? Math.floor(d / 30) + ' mo' : d + ' days'; };

@@ -14,6 +14,7 @@ const ROOT = $('#root');
 const DEMO = new URLSearchParams(location.search).get('demo');
 const LS = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: (k) => { try { localStorage.removeItem(k); } catch {} } };
 const store = DEMO ? { m: null, get() { return this.m; }, set(v) { this.m = v; }, del() { this.m = null; } } : { get: () => LS.get('ge_token'), set: (v) => LS.set('ge_token', v), del: () => LS.del('ge_token') };
+if (LS.get('ge_rm')) document.documentElement.setAttribute('data-rm', '');
 let token = store.get(), me = null, VEH = {}, socket = null, ride = null;
 let map = null, L_ = { route: null, markers: {}, drivers: {} };
 
@@ -112,14 +113,14 @@ function placeMap(container) {
   ensureMap(); container.appendChild($('#map')); setTimeout(() => map.invalidateSize(), 50);
 }
 function parkMap() { if (map) { $('#mapHolder').appendChild($('#map')); } }
-const dot = (c) => L.divIcon({ html: `<div class="pin" style="background:${c}"></div>`, className: '', iconSize: [14, 14], iconAnchor: [7, 7] });
-const emoji = (e) => L.divIcon({ html: `<div class="car-icon">${e}</div>`, className: 'veh', iconSize: [28, 28], iconAnchor: [14, 14] }); // .veh glides between GPS fixes
+const dot = (c) => L.divIcon({ html: `<div class="pin" style="background:${c}"></div>`, className: '', iconSize: [18, 18], iconAnchor: [9, 14] });
+const emoji = (e) => L.divIcon({ html: `<div class="car-icon">${e}</div>`, className: 'veh', iconSize: [40, 40], iconAnchor: [20, 20] }); // .veh glides between GPS fixes
 function mark(key, pt, icn) { if (L_.markers[key]) L_.markers[key].setLatLng([pt.lat, pt.lng]); else L_.markers[key] = L.marker([pt.lat, pt.lng], { icon: icn }).addTo(map); }
 function unmark(key) { if (L_.markers[key]) { map.removeLayer(L_.markers[key]); delete L_.markers[key]; } }
-function clearMap() { ['pickup', 'drop', 'driver', 'me'].forEach(unmark); Object.keys(L_.markers).filter((k) => k.startsWith('stop')).forEach(unmark); if (L_.route) { map.removeLayer(L_.route); L_.route = null; } }
-function drawRoute(geo, fit = true) { ensureMap(); if (L_.route) map.removeLayer(L_.route); L_.route = L.polyline(geo, { color: '#0b6b3a', weight: 5, opacity: .85 }).addTo(map); if (fit) map.fitBounds(L_.route.getBounds(), { padding: [40, 40] }); }
+function clearMap() { ['pickup', 'drop', 'driver', 'me'].forEach(unmark); Object.keys(L_.markers).filter((k) => k.startsWith('stop')).forEach(unmark); if (L_.route) { map.removeLayer(L_.route); L_.route = null; } if (L_.casing) { map.removeLayer(L_.casing); L_.casing = null; } if (L_.heat) { map.removeLayer(L_.heat); L_.heat = null; } }
+function drawRoute(geo, fit = true) { ensureMap(); if (L_.route) map.removeLayer(L_.route); if (L_.casing) map.removeLayer(L_.casing); L_.casing = L.polyline(geo, { color: '#17122E', weight: 11, opacity: .9, lineCap: 'round' }).addTo(map); L_.route = L.polyline(geo, { color: '#FF4D9D', weight: 5, opacity: 1, className: 'route-line' }).addTo(map); if (fit) map.fitBounds(L_.route.getBounds(), { padding: [40, 40] }); }
 function drawStops(stops) {
-  stops.forEach((s, i) => mark(i === 0 ? 'pickup' : i === stops.length - 1 ? 'drop' : 'stop' + i, s, dot(i === 0 ? '#16a34a' : i === stops.length - 1 ? '#dc2626' : '#f59e0b')));
+  stops.forEach((s, i) => mark(i === 0 ? 'pickup' : i === stops.length - 1 ? 'drop' : 'stop' + i, s, dot(i === 0 ? '#C6FF3D' : i === stops.length - 1 ? '#FF4D9D' : '#FFD23F')));
 }
 
 /* ---------- overlay ---------- */
@@ -167,7 +168,7 @@ function shrink(file) {
 /* ================= BOOT ================= */
 async function boot() {
   if (DEMO && !token) { try { const r = await api('/demo', 'POST', { role: DEMO, driver: new URLSearchParams(location.search).get('driver'), passenger: new URLSearchParams(location.search).get('passenger') }); token = r.token; store.set(token); } catch (e) { toast(e.message); } }
-  if (!token) return DEMO ? authScreen() : welcomeScreen(); // visitors see the home page; booking needs a real account
+  if (!token) return DEMO ? authScreen() : LS.get('ge_onb') ? welcomeScreen() : onboarding(); // first-time visitors get the 3-card intro; booking needs a real account
   try { const r = await api('/me'); me = r.user; VEH = r.vehicles; } catch { return authScreen(); }
   socket = io({ auth: { token } });
   socket.on('connect_error', () => toast('Connection issue — retrying…'));
@@ -198,6 +199,7 @@ function onRideUpdate(r) {
   if (me.role === 'passenger' && r.passengerId !== me.id) return;
   if (['cancelled', 'no_drivers', 'completed'].includes(r.status)) {
     stopSim(); ride = null; clearMap();
+    if (P.hub) { P.hub.destroy(); P.hub = null; } P.hubPhase = ''; GE.vibe('off');
     if (me.role === 'passenger') {
       if (r.status === 'completed') return passengerReview(r);
       toast(r.status === 'no_drivers' ? 'No drivers available nearby right now' : 'Ride cancelled');
@@ -215,11 +217,20 @@ function onRideUpdate(r) {
 }
 const logout = () => { store.del(); location.reload(); };
 // Logged-out home: looks like the passenger app, but booking asks the person to log in with a real profile.
+function onboarding() {
+  parkMap();
+  const C = [['🛺', 'Faster. Cheaper. Zero rage.', 'Book in two taps. Your fare is shown upfront, with no surprise fees.'], ['🎮', 'Waiting is now a game.', 'Play quick games while your driver arrives. Earn XP, streaks and ride perks.'], ['🛡️', 'Safety is one tap away.', 'Share your trip, hit SOS, and let our AI guardian watch your route.']];
+  ROOT.innerHTML = `<div class="onb"><div class="cards" id="oc">${C.map(([a, t, p]) => `<div class="oc"><div class="art">${a}</div><h1>${t}</h1><p>${p}</p></div>`).join('')}</div><div class="dots" id="od">${C.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div><div class="acts"><button class="btn" id="on">Next</button><button class="btn light" id="os">Skip</button></div></div>`;
+  const oc = $('#oc'), done = () => { LS.set('ge_onb', '1'); welcomeScreen(); }; let idx = 0;
+  oc.onscroll = () => { idx = Math.round(oc.scrollLeft / oc.clientWidth); ROOT.querySelectorAll('#od i').forEach((d, i) => d.classList.toggle('on', i === idx)); $('#on').textContent = idx === C.length - 1 ? "Let's go" : 'Next'; };
+  $('#on').onclick = () => { if (idx >= C.length - 1) return done(); oc.scrollTo({ left: oc.clientWidth * (idx + 1), behavior: GE.reduced() ? 'auto' : 'smooth' }); };
+  $('#os').onclick = done;
+}
 function welcomeScreen() {
   parkMap();
-  ROOT.innerHTML = `<div class="top"><div class="logo">Go Easy</div><div class="sub">📍 Your ride, on demand</div></div>
+  ROOT.innerHTML = `<div class="top"><div class="logo">🚖 Go Easy</div><h1 class="greet">Where to, legend?</h1><span class="promise">Faster. Cheaper. Zero rage.</span></div>
     <div class="content"><div class="where" id="wh">🔍 Where to?</div>
-    <p class="muted" style="margin:18px 0 6px">Log in to book a ride. We use your name and mobile number so your driver knows who they are picking up.</p>
+    <p class="muted" style="margin:18px 0 6px">Log in to book. We use your name and mobile number so your driver knows who they're picking up.</p>
     <button class="btn" id="li">Log in to book a ride</button><button class="btn light" id="su">Create a free account</button></div>`;
   $('#wh').onclick = $('#li').onclick = () => authScreen('login');
   $('#su').onclick = () => authScreen('reg', 'passenger');
@@ -228,10 +239,13 @@ const navBar = (items, cur) => `<div class="nav">${items.map(([k, i, l]) => `<bu
 
 /* ================= PASSENGER ================= */
 const P = { stops: [{ label: '', lat: null, lng: null }, { label: '', lat: null, lng: null }], quote: null, vtype: 'auto', payment: 'cash', cur: null, active: 1, recents: [] };
-const pNav = (cur) => navBar([['home', '🏠', 'Home'], ['act', '📋', 'Activities'], ['set', '⚙️', 'Settings']], cur);
-function bindPNav() { ROOT.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => ({ home: passengerHome, act: passengerActivities, set: passengerSettings }[b.dataset.n]())); }
-let nearby = {};
+const pNav = (cur) => navBar([['home', '🏠', 'Home'], ['act', '📋', 'Rides'], ['card', '🃏', 'Rewards'], ['set', '⚙️', 'Settings']], cur);
+function bindPNav() { ROOT.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => ({ home: passengerHome, act: passengerActivities, card: passengerProfile, set: passengerSettings }[b.dataset.n]())); }
+let nearby = {}, lastNearby = [];
 function showNearby(list) {
+  lastNearby = list || [];
+  const ref = P.cur || me.home; // live ETA on the ride-type tiles: nearest online driver of each type
+  if (ref && $('.rtc')) { const best = {}; lastNearby.forEach((d) => { const km = haversine(ref, d), t = d.type === 'car_ac' ? 'car_nonac' : d.type; if (!(t in best) || km < best[t]) best[t] = km; }); ['bike', 'auto', 'car_nonac', 'auto_women'].forEach((k) => { const e = $('#e_' + k); if (e) e.textContent = k in best ? Math.max(1, Math.round(best[k] * 1.3 / 20 * 60)) + ' min away' : 'tap to ride'; }); }
   if (!map || ride) { Object.values(nearby).forEach((m) => map && map.removeLayer(m)); nearby = {}; return; }
   const seen = new Set();
   list.forEach((d) => { seen.add(d.id); if (nearby[d.id]) nearby[d.id].setLatLng([d.lat, d.lng]); else nearby[d.id] = L.marker([d.lat, d.lng], { icon: emoji(VEH[d.type]?.icon || '🚗') }).addTo(map); });
@@ -251,7 +265,8 @@ async function passengerHome() {
   const hr = new Date().getHours(), hello = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening', first = esc((me.name || '').split(' ')[0]);
   ROOT.innerHTML = `<div class="top"><div class="row"><div class="logo">🚖 Go Easy</div><span class="chip-user">${me.avatar || '👤'} ${esc(me.name)}</span></div><h1 class="greet">${hello}, ${first}</h1><div class="sub">📍 <span id="loc">${esc(P.cur ? P.cur.label : 'Locating you…')}</span></div></div>
     <div class="content"><div class="where" id="wh">🔍 Where to?</div>
-    <div class="quick">${[['bike', '🏍️', 'Bike'], ['auto', '🛺', 'Auto'], ['car_nonac', '🚗', 'Cab'], ['auto_women', '👩', 'Women']].map(([k, i, l]) => `<button data-q="${k}"><span>${i}</span>${l}</button>`).join('')}</div>
+    <div class="rtc">${[['bike', '🏍️', 'Bike'], ['auto', '🛺', 'Auto'], ['car_nonac', '🚗', 'Cab'], ['auto_women', '👩', 'Women']].map(([k, i, l]) => `<button data-q="${k}"><span>${i}</span>${l}<small id="e_${k}">nearby…</small></button>`).join('')}</div>
+    <div class="mapcap" id="mc"></div>
     <div class="aicard" id="ai"><span class="aiic">✨</span><div><b>Ask Go Easy AI</b><div class="small">Say or type where you want to go: English, हिन्दी, ಕನ್ನಡ</div></div><span class="aimic">🎤</span></div>
     ${sched.length ? `<h3 class="sect">📅 Scheduled rides</h3>${sched.map((s) => `<div class="card"><div class="row"><div><b>${esc(fmtAt(s.scheduledAt))}</b><div class="small muted">${esc(s.stops[0].label.split(',')[0])} → ${esc(s.stops[s.stops.length - 1].label.split(',')[0])}</div><div class="small muted">${(VEH[s.vehicleType] || {}).icon || ''} ${esc((VEH[s.vehicleType] || {}).label || s.vehicleType)} · about ${inr(s.fare)} · driver is assigned about 5 min before</div></div><button class="schx" data-id="${s.id}" style="width:auto">Cancel</button></div></div>`).join('')}` : ''}
     <h3 class="sect">${P.recents.length ? 'Recent & saved places' : 'No saved places yet'}</h3>
@@ -260,7 +275,8 @@ async function passengerHome() {
   bindPNav();
   $('#wh').onclick = () => passengerWhere();
   $('#ai').onclick = () => openAssistant();
-  ROOT.querySelectorAll('.quick button').forEach((b) => b.onclick = () => { P.vtype = b.dataset.q; passengerWhere(); });
+  ROOT.querySelectorAll('.rtc button').forEach((b) => b.onclick = () => { P.vtype = b.dataset.q; passengerWhere(); });
+  placeMap($('#mc')); clearMap(); { const c = P.cur || me.home || { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] }; map.setView([c.lat, c.lng], 14); if (P.cur) mark('me', P.cur, L.divIcon({ html: '<div class="pin" style="background:#3DD6FF"></div>', className: '', iconSize: [18, 18], iconAnchor: [9, 14] })); showNearby(lastNearby); if (c.lat != null) api('/nearby', 'POST', { lat: c.lat, lng: c.lng }).catch(() => {}); }
   ROOT.querySelectorAll('.schx').forEach((b) => b.onclick = async () => { try { await api('/rides/' + b.dataset.id + '/cancel', 'POST'); toast('Scheduled ride cancelled'); } catch (e) { toast(e.message); } passengerHome(); });
   ROOT.querySelectorAll('.place').forEach((el) => el.onclick = () => { const p = P.recents[+el.dataset.i]; P.stops[P.stops.length - 1] = { ...p }; passengerWhere(); });
   if (!P.cur) { P.cur = await locate(); const l = $('#loc'); if (l) l.textContent = P.cur ? P.cur.label : 'Location unavailable — set pickup manually'; }
@@ -325,8 +341,9 @@ function renderVehicles() {
   const sg = P.sugg;
   ROOT.querySelector('.sheet').innerHTML = `<div class="row"><b>${q.km} km · ~${q.min} min</b>${q.surge > 1 ? `<span class="tag" style="background:#fef0c7">⚡ ${q.surge}× demand</span>` : ''}</div>
     ${sg ? `<div class="card ai-sugg"><b>🧠 Smarter pickup spot</b><div class="small" style="margin:4px 0 8px">Meet at <b>${esc(sg.label)}</b>, a ${sg.walkMin}-min walk (${sg.walkM} m). ${sg.onLane ? 'Your pin is on a narrow lane, so drivers usually lose time finding you. ' : ''}AI estimates your pickup will be ~${sg.saveMin} min faster.</div><div class="row" style="gap:8px"><button class="btn" id="sgu" style="margin:0">Use this spot</button><button class="btn light" id="sgk" style="margin:0">Keep mine</button></div></div>` : ''}
-    ${Object.entries(q.fares).map(([k, v]) => `<div class="vopt ${P.vtype === k ? 'sel' : ''}" data-v="${k}"><span class="ic">${v.icon}</span><div class="g"><b>${v.label}</b><div class="small muted">${v.seats} seat${v.seats > 1 ? 's' : ''} · ${v.eta}</div></div><span class="price">${pd ? `<s class="muted small">${inr(v.fare)}</s> ` : ''}${inr(fareOf(v))}</span></div>`).join('')}
+    ${Object.entries(q.fares).map(([k, v]) => `<div class="vopt ${P.vtype === k ? 'sel' : ''}" data-v="${k}"><span class="ic">${v.icon}</span><div class="g"><b>${v.label}</b><div class="small muted">${v.seats} seat${v.seats > 1 ? 's' : ''} · ${v.eta}</div>${v.typical > fareOf(v) ? `<span class="save">you save ~${inr(v.typical - fareOf(v))}</span>` : ''}</div><span class="price">${pd ? `<s class="muted small">${inr(v.fare)}</s> ` : ''}${inr(fareOf(v))}</span></div>`).join('')}
     ${q.pool ? `<div class="vopt ${P.pool ? 'sel' : ''}" id="pool"><span class="ic">👥</span><div class="g"><b>Go Easy Pool · save ${q.pool.discountPct}%</b><div class="small muted">Share with ${esc(q.pool.rider.name)} ${q.pool.rider.avatar} · ${q.pool.overlapPct}% same route (demo co-rider) · ${inr(Math.round(sel.fare * (1 - q.pool.discountPct / 100)))} instead of ${inr(sel.fare)} for ${esc(sel.label)}</div></div><span class="price">${P.pool ? '✔ On' : 'Tap'}</span></div>` : `<div class="vopt" style="opacity:.6;cursor:default"><span class="ic">👥</span><div class="g"><b>Go Easy Pool</b><div class="small muted">Not available for this short trip. Pooling needs a route of 1 km or more.</div></div></div>`}
+    ${sel.parts ? `<details class="card fine"><summary>🧾 Fare breakdown · ${esc(sel.label)}</summary><div class="kv"><span>Base fare</span><b>${inr(sel.parts.base)}</b><span>Distance (${q.km} km)</span><b>${inr(sel.parts.distance)}</b><span>Time</span><b>${inr(sel.parts.time)}</b>${sel.parts.other ? `<span>${sel.parts.other > 0 ? (q.surge > 1 ? 'Demand (shown upfront)' : 'Minimum fare top-up') : 'Rounding'}</span><b>${sel.parts.other > 0 ? '' : '−'}${inr(Math.abs(sel.parts.other))}</b>` : ''}${pd ? `<span>Pool discount</span><b>−${inr(sel.fare - fareOf(sel))}</b>` : ''}<span>Total</span><b>${inr(fareOf(sel))}</b></div><p class="small muted">Locked when you book. No surprise fees or cancellation traps. Typical app fare for this trip (estimate): ${inr(sel.typical)}.</p></details>` : ''}
     <div class="seg"><button data-p="cash" class="${P.payment === 'cash' ? 'on' : ''}">💵 Cash</button><button data-p="online" class="${P.payment === 'online' ? 'on' : ''}">📱 Online (QR)</button></div>
     <button class="btn" id="book">${P.sched ? 'Schedule' : 'Book'} ${esc(sel.label)} · ${inr(fareOf(sel))}${pd ? ' (pool)' : ''}${P.sched ? ' · ' + esc(fmtAt(P.sched)) : ''}</button>${q.source === 'estimate' ? '<p class="small muted">Road routing unavailable — distance estimated.</p>' : ''}`;
   ROOT.querySelectorAll('.vopt[data-v]').forEach((v) => v.onclick = () => { P.vtype = v.dataset.v; renderVehicles(); });
@@ -348,16 +365,19 @@ const STEPS = ['requested', 'matched', 'arriving', 'arrived', 'in_trip', 'paymen
 const stepBar = (s) => { const i = Math.min(STEPS.indexOf(s), 4); return `<div class="steps">${[0, 1, 2, 3, 4].map((k) => `<i class="${i >= k ? 'on' : ''}"></i>`).join('')}</div>`; };
 function passengerRide() {
   const r = ride, d = r.driver;
-  if (!$('#sh')) { ROOT.innerHTML = `<div class="top"><div class="logo">Go Easy</div><div class="sub">${esc(r.stops[0].label.split(',')[0])} → ${esc(r.stops[r.stops.length - 1].label.split(',')[0])}</div></div><div class="mapbox" id="mb"></div><div class="sheet" id="sh"></div>`; placeMap($('#mb')); clearMap(); drawStops(r.stops); drawRoute(r.geometry); }
-  let body = stepBar(r.status);
-  if (r.status === 'requested') body += `<div class="spin"></div><h3 style="text-align:center">Finding drivers nearby…</h3><p class="muted small" style="text-align:center">Searching within ${r.searchRadius || 2} km (round ${r.round || 1} of 2)</p>`;
+  if (!$('#sh')) { ROOT.innerHTML = `<div class="top"><div class="logo">Go Easy</div><div class="sub">${esc(r.stops[0].label.split(',')[0])} → ${esc(r.stops[r.stops.length - 1].label.split(',')[0])}</div></div><div class="mapbox" id="mb"></div><div class="sheet" id="sh"></div>`; placeMap($('#mb')); clearMap(); drawStops(r.stops); drawRoute(r.geometry); if (P.hub) { P.hub.destroy(); P.hub = null; } P.hubPaused = false; P.hubPhase = ''; }
+  const waiting = !!d && ['matched', 'arriving', 'arrived'].includes(r.status);
+  let top = stepBar(r.status), body = '';
+  const FINDING = ['Scanning for your chariot…', 'Waking up nearby drivers…', 'Negotiating with traffic…', 'Almost there, hold tight…'];
+  if (r.status === 'requested') top += `<div class="finding"><div class="radar"><i></i><i></i><i></i><b>🛺</b><em>🏍️</em><em>🚗</em><em>🛵</em></div><h3 id="fmsg">${FINDING[0]}</h3><p class="muted small">Searching within ${r.searchRadius || 2} km (round ${r.round || 1} of 2)</p></div>`;
   else if (d) {
     const head = { matched: 'Driver confirmed', arriving: 'Driver is on the way', arrived: 'Driver has arrived', in_trip: 'On your trip', payment: 'Trip ended' }[r.status];
-    body += `<h3 id="eh">${head}</h3>`;
-    if (['matched', 'arriving'].includes(r.status)) body += `<div class="small muted">Pickup in</div><div style="font-size:26px;font-weight:800" id="eta">…</div>`;
-    if (r.status === 'arrived') body += `<div style="font-size:20px;font-weight:700">Your driver is at the pickup point</div>`;
-    if (r.status === 'in_trip') body += `<div class="small muted">Arriving at destination in</div><div style="font-size:26px;font-weight:800" id="eta">…</div>`;
-    if (['matched', 'arriving', 'arrived'].includes(r.status)) body += `<div class="small muted" style="margin-top:8px">Share this OTP with your driver to start the ride</div><div class="otp">${esc(r.otp)}</div>`;
+    if (waiting) {
+      top += `<div class="strip ${r.status === 'arrived' ? 'go' : ''}" id="pstrip"><div style="font-size:30px">${VEH[d.vehicle.type].icon}</div><div class="who"><b>${esc(d.name)}</b><small>${esc(d.vehicle.model)} · ${esc(d.vehicle.plate)}</small><small id="eta" style="display:block">${r.status === 'arrived' ? 'Your ride is here. Go vibe.' : '…'}</small></div><div class="mini"><small>OTP</small><span>${esc(r.otp)}</span></div><div class="mini"><small>ETA</small><span id="etaM">${r.status === 'arrived' ? 'now' : '…'}</span></div></div><p class="small muted" style="margin:-6px 2px 10px">${r.status === 'arrived' ? 'Tell your driver the OTP to start.' : 'Your ride’s on its way. Give the OTP to your driver at pickup.'}</p>`;
+    } else {
+      body += `<h3 id="eh">${head}</h3>`;
+      if (r.status === 'in_trip') body += `<div class="small muted">Arriving at destination in</div><div class="big-eta" id="eta">…</div>`;
+    }
     if (r.status === 'payment') body += `<div class="card" style="margin-top:8px"><div class="row"><b>Amount to pay</b><span class="price">${inr(r.fare)}</span></div><p class="small muted">${r.payment === 'online' ? 'Scan the QR code shown on your driver’s phone to pay online.' : 'Please pay your driver in cash.'}</p></div>`;
     body += `<div class="card row" style="margin-top:8px"><div><b>${d.avatar ? d.avatar + ' ' : ''}${esc(d.name)}</b> ${d.rating ? '★ ' + d.rating : ''}${d.gender === 'female' ? ' <span class="tag ok">Women driver</span>' : ''}<div class="small">📞 <a href="tel:${esc(d.phone)}">${esc(d.phone)}</a></div><div class="small muted">${esc(d.vehicle.model)} · ${esc(d.vehicle.plate)}${d.trips ? ' · ' + d.trips + ' trips' : ''}</div></div>${d.vehicle.photo ? `<img class="vphoto" src="${d.vehicle.photo}">` : `<div class="vphoto">${VEH[d.vehicle.type].icon}</div>`}</div>`;
   }
@@ -377,7 +397,17 @@ function passengerRide() {
   }
   body += `<div class="kv small" style="margin-top:6px"><span>Fare</span><b>${inr(r.fare)} · ${r.payment}</b><span>Distance</span><span>${r.km} km</span></div>`;
   if (['requested', 'matched', 'arriving', 'arrived'].includes(r.status)) body += `<button class="btn red" id="cx">Cancel ride</button>`;
-  $('#sh').innerHTML = body;
+  const sh = $('#sh'); if (!$('#rp', sh)) sh.innerHTML = '<div id="rp"></div><div id="hubw"></div><div id="rd"></div>';
+  $('#rp').innerHTML = top; $('#rd').innerHTML = body;
+  // game hub: waiting for pickup = full arcade; in trip = calm mode (puzzle/memory + vibe music); nothing otherwise
+  const phase = waiting ? 'wait' : r.status === 'in_trip' ? 'trip' : '';
+  if (P.hubPhase !== phase) {
+    if (P.hub) { P.hub.destroy(); P.hub = null; } if (phase !== 'trip') GE.vibe('off'); P.hubPhase = phase; P.hubPaused = false;
+    if (phase === 'wait') P.hub = GE.hub($('#hubw'), { mode: 'rider', eta: () => (P.etaMin == null ? null : P.etaMin), rideId: () => ride && ride.id, extra: { trips: me.trips } });
+    if (phase === 'trip') { P.hub = GE.hub($('#hubw'), { mode: 'rider', only: ['puzzle', 'memory'], heading: 'Calm mode', rideId: () => ride && ride.id, extra: { trips: me.trips } }); $('#hubw').insertAdjacentHTML('afterbegin', `<div class="card"><b>🎧 Pick a vibe</b><div class="chips" id="vibes">${[['chill', '🌊 Chill'], ['lofi', '☕ Lo-fi'], ['hype', '⚡ Hype'], ['off', '🔇 Off']].map(([k, l]) => `<button data-v="${k}" class="${GE.vibeNow() === k ? 'on' : ''}">${l}</button>`).join('')}</div><div class="small muted">Generated in your browser. Volume is up to your phone.</div></div>`); ROOT.querySelectorAll('#vibes button').forEach((b) => b.onclick = () => { GE.vibe(b.dataset.v); ROOT.querySelectorAll('#vibes button').forEach((x) => x.classList.toggle('on', x === b)); }); }
+  }
+  if (r.status === 'arrived' && P.hub && !P.hubPaused) { P.hubPaused = true; P.hub.pause('🚗 Your driver is here. Game paused, go vibe!'); GE.beep([880, 1175]); GE.resolve(r.id); }
+  const fm = $('#fmsg'); if (fm && !P.fmT) P.fmT = setInterval(() => { const e = $('#fmsg'); if (!e) { clearInterval(P.fmT); P.fmT = null; return; } e.textContent = FINDING[(FINDING.indexOf(e.textContent) + 1) % FINDING.length]; }, 2200);
   const wy = $('.why'); if (wy) wy.ontoggle = () => { P.whyOpen = wy.open; };
   const shr = $('#shr'); if (shr) shr.onclick = async () => { const url = `${location.origin}/track.html?ride=${r.id}&key=${r.shareKey}`; try { if (navigator.share) await navigator.share({ title: 'Follow my Go Easy trip', url }); else { await navigator.clipboard.writeText(url); toast('Tracking link copied. Send it to someone you trust.'); } } catch { prompt('Copy this tracking link:', url); } };
   const sos = $('#sos'); if (sos) sos.onclick = async () => { if (confirm('Send an SOS alert with your live location to your trusted contact?')) try { await api(`/rides/${r.id}/safety`, 'POST', { action: 'sos' }); toast('🆘 SOS sent'); } catch (e) { toast(e.message); } };
@@ -425,7 +455,8 @@ function applyLive(r, pos) {
   const dist = km < 1 ? Math.max(10, Math.round(km * 100) * 10) + ' m' : km.toFixed(1) + ' km';
   const at = new Date(Date.now() + sec * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   const el = $('#eta'); if (el) el.textContent = (km < 0.03 ? 'Arriving now' : `${min} min · ${dist} · ${at}`);
-  if (inTrip && L_.route) L_.route.setLatLngs([[pos.lat, pos.lng], ...r.geometry.slice(bi + 1)]);
+  if (me.role === 'passenger' && !inTrip) { P.etaMin = km < 0.03 ? 0 : min; const em = $('#etaM'); if (em) em.textContent = km < 0.03 ? 'now' : min + ' min'; if (P.hub && !P.hubPaused && km < 0.15) { P.hubPaused = true; P.hub.pause('🚗 Your driver is almost here. Game paused!'); $('#pstrip') && $('#pstrip').classList.add('go'); GE.beep([880, 1175]); } }
+  if (inTrip && L_.route) { const rest = [[pos.lat, pos.lng], ...r.geometry.slice(bi + 1)]; L_.route.setLatLngs(rest); if (L_.casing) L_.casing.setLatLngs(rest); }
   if (map && !map.getBounds().pad(-0.15).contains([pos.lat, pos.lng])) map.panTo([pos.lat, pos.lng]);
 }
 function updatePassengerEta() { if (ride && ride.driver && ride.driver.lat != null) applyLive(ride, ride.driver); }
@@ -437,21 +468,47 @@ function passengerReview(r) {
   parkMap();
   let stars = 0, problem = '';
   const probs = ['Driver was late', 'Rude behaviour', 'Unsafe driving', 'Wrong route', 'Vehicle condition', 'Payment issue'];
-  ROOT.innerHTML = `<div class="top"><div class="logo">Trip complete ✅</div><div class="sub">${inr(r.fare)} · ${r.km} km</div></div><div class="content">
-    <div class="card"><h3>Was there any problem with the ride?</h3><div class="chips" id="pc">${probs.map((p) => `<button data-p="${p}">${p}</button>`).join('')}<button data-p="">No problem 👍</button></div><textarea id="cm" rows="2" placeholder="Anything else? (optional)"></textarea></div>
-    <div class="card"><h3>Rate ${esc(r.driver ? r.driver.name : 'your driver')}</h3><div class="stars" id="st">${[1, 2, 3, 4, 5].map((i) => `<span data-v="${i}">⭐</span>`).join('')}</div></div>
-    <button class="btn" id="sub" disabled>Submit</button><button class="btn light" id="skip">Skip & book another ride</button></div>`;
-  ROOT.querySelectorAll('#pc button').forEach((b) => b.onclick = () => { problem = b.dataset.p; ROOT.querySelectorAll('#pc button').forEach((x) => x.classList.toggle('on', x === b && !!problem)); });
-  ROOT.querySelectorAll('#st span').forEach((s) => s.onclick = () => { stars = +s.dataset.v; ROOT.querySelectorAll('#st span').forEach((x) => x.classList.toggle('on', +x.dataset.v <= stars)); $('#sub').disabled = false; });
-  $('#sub').onclick = async () => { try { await api(`/rides/${r.id}/rate`, 'POST', { stars, problem, comment: $('#cm').value }); toast('Thanks for your feedback!'); } catch (e) { toast(e.message); } passengerHome(); };
+  if (P.awarded !== r.id) { P.awarded = r.id; P.lastXp = GE.award(40 + Math.round((r.km || 0) * 2), 'Ride complete'); }
+  const pf = GE.profile({ trips: me.trips });
+  ROOT.innerHTML = `<div class="top"><div class="logo">Ride done 🎉</div><h1 class="greet">You made it. Zero rage.</h1><span class="promise">${inr(r.fare)} · ${r.km} km</span></div><div class="content">
+    <div class="card" style="text-align:center"><div class="small muted">You paid</div><div class="big-num" style="font-size:54px;line-height:1.1">${inr(r.fare)}</div><div class="small muted">${r.payment === 'online' ? 'Online (QR)' : 'Cash'} · ${esc(r.driver ? r.driver.name : 'your driver')}</div>
+      <div style="margin:12px 0 4px"><span class="xpgain">+${P.lastXp || 0} XP</span></div><div class="small muted">Level ${pf.lvl} · ${esc(pf.title)} · 🔥 ${pf.streak}-day streak</div></div>
+    <div class="card"><h3>How was ${esc(r.driver ? r.driver.name.split(' ')[0] : 'your driver')}?</h3><div class="emo" id="em">${['😡', '😕', '😐', '🙂', '🤩'].map((e, i) => `<button data-v="${i + 1}" aria-label="${i + 1} star">${e}</button>`).join('')}</div></div>
+    <div class="card"><h3>Tip your driver <span class="small muted">(demo, not charged)</span></h3><div class="tips" id="tp">${[0, 10, 20, 50].map((t) => `<button data-t="${t}">${t ? '₹' + t : 'No tip'}</button>`).join('')}</div></div>
+    <div class="card" id="pcard" hidden><h3>What went wrong?</h3><div class="chips" id="pc">${probs.map((p) => `<button data-p="${p}">${p}</button>`).join('')}</div><textarea id="cm" rows="2" placeholder="Anything else? (optional)"></textarea></div>
+    <button class="btn" id="sub" disabled>Send &amp; finish</button><button class="btn light" id="skip">Skip, book another ride</button></div>`;
+  GE.confetti(); GE.haptic(80);
+  ROOT.querySelectorAll('#em button').forEach((b) => b.onclick = () => { stars = +b.dataset.v; ROOT.querySelectorAll('#em button').forEach((x) => x.classList.toggle('on', x === b)); $('#sub').disabled = false; $('#pcard').hidden = stars > 3; GE.haptic(20); });
+  ROOT.querySelectorAll('#tp button').forEach((b) => b.onclick = () => { ROOT.querySelectorAll('#tp button').forEach((x) => x.classList.toggle('on', x === b)); if (+b.dataset.t) toast('💚 Thanks! Tips are a demo for now, so nothing is charged.'); });
+  ROOT.querySelectorAll('#pc button').forEach((b) => b.onclick = () => { problem = b.dataset.p; ROOT.querySelectorAll('#pc button').forEach((x) => x.classList.toggle('on', x === b)); });
+  $('#sub').onclick = async () => { try { await api(`/rides/${r.id}/rate`, 'POST', { stars, problem, comment: $('#cm').value }); toast('Thanks for the feedback!'); } catch (e) { toast(e.message); } passengerHome(); };
   $('#skip').onclick = passengerHome;
-}
-async function passengerActivities() {
+}async function passengerActivities() {
   parkMap(); ROOT.innerHTML = `<div class="top"><div class="logo">Activities</div><div class="sub">Your trips & payments</div></div><div class="content" id="ct"><div class="spin"></div></div>${pNav('act')}`; bindPNav();
   const { rides } = await api('/rides/history');
   const spent = rides.filter((r) => r.status === 'completed').reduce((a, r) => a + r.fare, 0);
   $('#ct').innerHTML = `<div class="card row"><span class="muted">Total spent on ${rides.filter((r) => r.status === 'completed').length} trips</span><b class="price">${inr(spent)}</b></div>` + (rides.map((r) => `<div class="hist" data-id="${r.id}"><div class="row"><b>${new Date(r.createdAt).toLocaleString()}</b><span class="tag ${r.status === 'completed' ? 'ok' : 'bad'}">${r.status.replace('_', ' ')}</span></div><div class="small">${esc(r.stops[0].label.split(',')[0])} → ${esc(r.stops[r.stops.length - 1].label.split(',')[0])}</div><div class="row small"><span class="muted">${VEH[r.vehicleType]?.label} · ${r.km} km</span><b>${r.status === 'completed' ? inr(r.fare) : '—'}</b></div></div>`).join('') || '<p class="muted">No trips yet. Book your first ride!</p>');
   ROOT.querySelectorAll('.hist').forEach((h) => h.onclick = () => { const r = rides.find((x) => x.id === h.dataset.id); tripDetail(r); });
+}
+const RARITY = ['Common', 'Rare', 'Epic', 'Legendary', 'Mythic'];
+function collCard(name, avatar, pf, sub) {
+  return `<div class="coll"><div class="holo"><div class="face">${avatar || '🙂'}</div><div><h2>${esc(name)}</h2><div class="small" style="font-weight:700">${esc(sub || pf.title)}</div><span class="rar">${RARITY[Math.min(4, pf.lvl - 1)]} card</span></div></div>
+    <div class="kpis"><div><b>${pf.lvl}</b>Level</div><div><b>${pf.streak}🔥</b>Streak</div><div><b>${pf.coins}</b>Coins</div></div></div>
+    <div class="hub" style="margin:0 0 14px"><div class="xp"><span class="lvl">LVL ${pf.lvl}</span><i><b style="width:${pf.pct}%"></b></i><span>${pf.xp} XP</span></div></div>`;
+}
+const badgeGrid = (pf) => `<div class="badges">${pf.badges.map((b) => `<div class="badge ${b.ok ? '' : 'lock'}"><span>${b.i}</span>${esc(b.n)}</div>`).join('')}</div>`;
+async function passengerProfile() {
+  parkMap(); ROOT.innerHTML = `<div class="top"><div class="logo">Your cards</div><h1 class="greet">Collect them all</h1></div><div class="content" id="ct"><div class="spin"></div></div>${pNav('card')}`; bindPNav();
+  let rides = []; try { rides = (await api('/rides/history')).rides; } catch {}
+  const pf = GE.profile({ trips: me.trips }), done = rides.filter((r) => r.status === 'completed').slice(0, 6);
+  if (!$('#ct')) return;
+  $('#ct').innerHTML = collCard(me.name, me.avatar, pf, 'Rider') +
+    `<div class="card"><div class="row"><div><b>🪙 Wallet</b><div class="small muted">${pf.coins} coins · 100 coins = ₹10 off a future ride (demo promo code)</div></div><button id="rd" ${pf.coins < 100 ? 'disabled' : ''}>Redeem</button></div></div>
+    <h3 class="sect">Badges</h3>${badgeGrid(pf)}
+    <h3 class="sect">Saved places</h3>${P.recents.length ? `<div class="chips">${P.recents.map((p) => `<button class="sp">📍 ${esc(p.label.split(',')[0])}</button>`).join('')}</div>` : '<p class="muted small">Places you ride to show up here.</p>'}
+    <h3 class="sect">Ride collection</h3>${done.map((r) => `<div class="hist" data-id="${r.id}"><div class="row"><b>${esc(r.stops[r.stops.length - 1].label.split(',')[0])}</b><b>${inr(r.fare)}</b></div><div class="small muted">${new Date(r.createdAt).toLocaleDateString()} · ${r.km} km · ${esc((VEH[r.vehicleType] || {}).label || '')}</div></div>`).join('') || '<p class="muted small">Finish a ride to add your first card.</p>'}`;
+  const rd = $('#rd'); if (rd) rd.onclick = () => { if (GE.spend(100)) { toast('🎟️ Code GE-' + Math.random().toString(36).slice(2, 7).toUpperCase() + ' (demo: codes are not applied to fares yet)'); passengerProfile(); } };
+  ROOT.querySelectorAll('.hist').forEach((h) => h.onclick = () => tripDetail(rides.find((x) => x.id === h.dataset.id)));
 }
 function tripDetail(r) {
   overlay(`<h2>Trip details</h2><div class="kv"><span>Date</span><span>${new Date(r.createdAt).toLocaleString()}</span><span>Status</span><span>${r.status.replace('_', ' ')}</span>
@@ -466,9 +523,10 @@ function passengerSettings() {
     <div class="card"><h3>${esc(me.name)}</h3><div class="kv"><span>Phone</span><span>${esc(me.phone)}</span><span>Email</span><span>${esc(me.email)}</span><span>Rating</span><span>${me.rating ? '★ ' + me.rating : 'New'}</span><span>Trips</span><span>${me.trips}</span><span>Ride OTP</span><b>${esc(me.otp)}</b></div><p class="small muted">Your OTP stays the same for every ride.</p></div>
     <div class="card"><h3>Edit profile</h3><input id="en" value="${esc(me.name)}"><input id="ep" value="${esc(me.phone)}"><button class="btn" id="sv">Save changes</button></div>
     <div class="card"><h3>🛡️ Trusted contact</h3><p class="small muted">If the Safety Guardian flags your trip and you don't respond, or you press SOS, this person gets a live tracking link.</p><input id="tn" placeholder="Name (e.g. Mom)" value="${esc(me.trusted ? me.trusted.name : '')}"><input id="tp" placeholder="10-digit mobile number" inputmode="numeric" maxlength="10" value="${esc(me.trusted ? me.trusted.phone : '')}"><button class="btn" id="tsv">Save trusted contact</button></div>
+    <div class="card"><h3>♿ Accessibility</h3><label class="small" style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="rm" style="width:auto;margin:0" ${LS.get('ge_rm') ? 'checked' : ''}> Reduce motion (no wobbles, confetti or animations)</label></div>
     <div class="card"><h3>Help & support</h3><p class="small muted">Payment problem, lost item or safety concern? Email support@goeasy.example or call 1800-000-000 (demo).</p></div>
     <button class="btn red" id="lo">Log out</button></div>${pNav('set')}`;
-  bindPNav(); $('#lo').onclick = logout;
+  bindPNav(); $('#lo').onclick = logout; $('#rm').onchange = (e) => { e.target.checked ? LS.set('ge_rm', '1') : LS.del('ge_rm'); document.documentElement.toggleAttribute('data-rm', e.target.checked); };
   $('#sv').onclick = async () => { try { me = (await api('/me', 'PUT', { name: $('#en').value, phone: $('#ep').value })).user; toast('Profile updated'); } catch (e) { toast(e.message); } };
   $('#tsv').onclick = async () => { try { me = (await api('/me', 'PUT', { trusted: { name: $('#tn').value, phone: $('#tp').value } })).user; toast(me.trusted ? 'Trusted contact saved' : 'Enter a name and a valid 10-digit mobile number'); } catch (e) { toast(e.message); } };
 }
@@ -557,23 +615,59 @@ async function aiSend(text, spoken) {
 
 /* ================= DRIVER ================= */
 const D = { online: false, pos: null, offers: [], watch: null, hb: null, sim: null, simOn: true, tick: null, speed: 1 };
-const dNav = (cur) => navBar([['home', '🏠', 'Home'], ['earn', '💰', 'Earnings'], ['fb', '💬', 'Feedback'], ['set', '⚙️', 'Settings']], cur);
-function bindDNav() { ROOT.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => ({ home: driverHome, earn: driverEarnings, fb: driverFeedback, set: driverSettings }[b.dataset.n]())); }
+const dNav = (cur) => navBar([['home', '🏠', 'Home'], ['earn', '💰', 'Earn'], ['card', '🃏', 'Card'], ['fb', '💬', 'Feedback'], ['set', '⚙️', 'Settings']], cur);
+function bindDNav() { ROOT.querySelectorAll('[data-n]').forEach((b) => b.onclick = () => ({ home: driverHome, earn: driverEarnings, card: driverCard, fb: driverFeedback, set: driverSettings }[b.dataset.n]())); }
 const tenure = (t) => { const d = Math.floor((Date.now() - t) / 864e5); return d >= 365 ? Math.floor(d / 365) + (d >= 730 ? ' years' : ' year') : d >= 30 ? Math.floor(d / 30) + ' mo' : d + (d === 1 ? ' day' : ' days'); };
 const vimg = (v, big) => v.photo ? `<img class="vphoto" src="${v.photo}">` : `<div class="vphoto">${VEH[v.type].icon}</div>`;
 
+const countUp = (el, v, fmt = inr) => { if (!el) return; if (GE.reduced()) { el.textContent = fmt(v); return; } const t0 = performance.now(); (function f(t) { const k = Math.min(1, (t - t0) / 800); el.textContent = fmt(v * (1 - Math.pow(1 - k, 3))); if (k < 1 && document.body.contains(el)) requestAnimationFrame(f); })(t0); };
+function wellText() {
+  const m = D.onlineSince ? Math.floor((Date.now() - D.onlineSince) / 60000) : 0;
+  if (m >= 600) return '🛑 You have been online 10+ hours. Please take a proper break. Your earnings will still be here.';
+  if (m >= 90) return `☕ ${Math.floor(m / 60)}h ${m % 60}m online. Time for a 10-minute break and some chai?`;
+  if (m >= 45) return '💧 Sip some water and stretch your shoulders. Quick one.';
+  return ['😎 Quiet right now. Play a quick game or check the hot zones.', '🧘 Roll your shoulders. Unclench your jaw. Zero rage.', '🫖 Tea stall nearby? Good time for a sip while requests warm up.'][Math.floor(Date.now() / 60000) % 3];
+}
+function drawHeat() {
+  if (!map || !D.pos || !$('#hz')) return;
+  if (L_.heat) map.removeLayer(L_.heat);
+  const g = L.layerGroup(), bucket = Math.floor(Date.now() / 6e5), rnd = (i) => { const x = Math.sin(bucket * 9301 + i * 49297) * 233280; return x - Math.floor(x); }, zones = [];
+  for (let i = 0; i < 6; i++) {
+    const ang = rnd(i) * 6.283, km = 0.5 + rnd(i + 11) * 2.6, k = 0.3 + rnd(i + 23) * 0.7;
+    const lat = D.pos.lat + Math.sin(ang) * km / 111, lng = D.pos.lng + Math.cos(ang) * km / (111 * Math.cos(D.pos.lat * Math.PI / 180));
+    zones.push({ lat, lng, k, km, ang });
+    L.circle([lat, lng], { radius: 260 + k * 220, color: '#FF4D9D', weight: 2, fillColor: '#FF4D9D', fillOpacity: 0.12 + k * 0.3, className: 'heat' }).addTo(g);
+    L.marker([lat, lng], { icon: L.divIcon({ html: `<div class="tag bad">🔥${Math.round(k * 9)}</div>`, className: '', iconSize: [40, 20], iconAnchor: [20, 10] }) }).addTo(g);
+  }
+  g.addTo(map); L_.heat = g;
+  const top = zones.sort((a, b) => b.k - a.k)[0], dir = ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'][Math.round(top.ang / (Math.PI / 4)) % 8];
+  $('#hz').innerHTML = `<div class="nudge"><span style="font-size:26px">🔥</span><div style="flex:1">Requests are rising ${top.km.toFixed(1)} km ${dir}. Move there for more rides.<div class="small" style="font-weight:600">Demand zones are simulated for this demo.</div></div><button id="gz">Go</button></div>`;
+  $('#gz').onclick = () => { sendLoc(top.lat, top.lng); map.setView([top.lat, top.lng], 14); toast('📍 Moved to the hot zone'); };
+}
 async function driverHome() {
-  parkMap(); clearMap();
-  const st = await api('/driver/stats').catch(() => ({ trips: 0, rating: null, joinedAt: me.joinedAt }));
-  ROOT.innerHTML = `<div class="top"><div class="logo">Go Easy</div><div class="sub">Driver app</div></div><div class="content">
-    <div class="card row" style="gap:14px">${vimg(me.vehicle)}<div style="flex:1"><h3 style="margin:0">${me.avatar ? me.avatar + ' ' : ''}${esc(me.name)}</h3>${me.gender === 'female' ? '<span class="tag ok">Women driver · verified</span>' : ''}<div class="small">📞 ${esc(me.phone)}</div><div class="small muted">${VEH[me.vehicle.type].label} · ${esc(me.vehicle.model)}</div><div class="small muted">Plate ${esc(me.vehicle.plate)}</div></div></div>
-    <div class="stats"><div class="stat"><b>${st.trips}</b><span class="small muted">Trips done</span></div><div class="stat"><b>${st.rating ? '★ ' + st.rating : '—'}</b><span class="small muted">Rating</span></div><div class="stat"><b>${tenure(st.joinedAt)}</b><span class="small muted">With Go Easy</span></div></div>
-    ${D.online ? `<div class="card" style="text-align:center"><span class="tag ok">● Online — waiting for ride requests</span><div class="mapbox" id="mb" style="height:200px;margin-top:10px;border-radius:14px;overflow:hidden"></div><p class="small muted">Streaming your GPS every 3 s. Tap the map to set your position (demo).</p></div><button class="btn light" id="tg">Stop accepting rides</button>`
-      : `<button class="btn big" id="tg">Start accepting rides</button>`}
+  parkMap(); clearMap(); if (D.hub) { D.hub.destroy(); D.hub = null; } clearInterval(D.wt);
+  const st = await api('/driver/stats').catch(() => ({ trips: 0, rating: null, joinedAt: me.joinedAt, today: { trips: 0, amount: 0 }, lifetime: 0, daily: [] }));
+  const goal = +(LS.get('ge_goal') || 1000), earned = st.today.amount, pct = Math.min(100, Math.round((earned / goal) * 100)), first = esc((me.name || '').split(' ')[0]);
+  const quests = [['Complete 3 rides today', st.today.trips, 3, '₹50 bonus (demo)'], ['Earn ' + inr(goal) + ' today', earned, goal, 'Fuel voucher (demo)']];
+  ROOT.innerHTML = `<div class="top"><div class="row"><div class="logo">🚖 Go Easy Driver</div><span class="chip-user">${D.online ? '● Online' : '○ Offline'}</span></div><h1 class="greet">${D.online ? 'You’re live, ' : 'Ready, '}${first}?</h1><span class="promise">Fair pay. Clear earnings. No wasted waiting.</span></div>
+    <div class="content">
+    <div class="card"><div class="row" style="align-items:center;gap:12px"><div style="min-width:0"><div class="small muted">Today, after our 20% fee</div><div class="big-num" id="earn" style="font-size:46px;line-height:1.05">₹0</div><div class="small muted">${st.today.trips} trips · goal ${inr(goal)}</div></div><div class="ring" style="--p:${pct}"><div><span><b>${pct}%</b>of goal</span></div></div></div></div>
+    <div id="slw"></div>
+    ${D.online ? `<div class="nudge" id="wn" style="margin-top:14px"></div><div class="mapcap" id="mc"></div><div id="hz"></div>
+      <div class="card"><h3 style="font-size:16px">🎯 Quests</h3>${quests.map(([t, c, n, rw]) => `<div class="chal ${c >= n ? 'done' : ''}"><span class="ck">${c >= n ? '✓' : ''}</span><div style="flex:1">${esc(t)}<div class="xp" style="margin:4px 0 0"><i><b style="width:${Math.min(100, Math.round((c / n) * 100))}%"></b></i></div></div><span class="rw">${esc(rw)}</span></div>`).join('')}<p class="small muted" style="margin:8px 0 0">Rewards never pressure you to overwork. Break reminders are on.</p></div>
+      <div id="hubw"></div>`
+      : `<div class="card row" style="gap:14px;margin-top:14px">${vimg(me.vehicle)}<div style="flex:1"><h3 style="margin:0">${me.avatar ? me.avatar + ' ' : ''}${esc(me.name)}</h3>${me.gender === 'female' ? '<span class="tag ok">Women driver · verified</span>' : ''}<div class="small muted">${VEH[me.vehicle.type].label} · ${esc(me.vehicle.model)} · ${esc(me.vehicle.plate)}</div></div></div>
+      <div class="stats"><div class="stat"><b>${st.trips}</b><span class="small muted">Trips</span></div><div class="stat"><b>${st.rating ? '★ ' + st.rating : '—'}</b><span class="small muted">Rating</span></div><div class="stat"><b>${tenure(st.joinedAt)}</b><span class="small muted">With us</span></div></div>
+      <p class="small muted">Slide to go online. Games, hot zones and quests unlock while you wait, and lock the moment a trip starts.</p>`}
     </div>${dNav('home')}`;
-  bindDNav(); $('#tg').onclick = toggleOnline;
-  if (D.online) { placeMap($('#mb')); if (D.pos) { mark('me', D.pos, emoji(VEH[me.vehicle.type].icon)); map.setView([D.pos.lat, D.pos.lng], 14); } map.off('click'); map.on('click', (e) => { if (!ride) sendLoc(e.latlng.lat, e.latlng.lng); }); showOffer(); }
-  else if (DEMO) showOffer();
+  bindDNav(); countUp($('#earn'), earned);
+  GE.slider($('#slw'), { label: D.online ? 'Slide to go offline' : 'Slide to go online', icon: D.online ? '■' : '▶', off: D.online, onDone: toggleOnline });
+  if (D.online) {
+    placeMap($('#mc')); if (D.pos) { mark('me', D.pos, emoji(VEH[me.vehicle.type].icon)); map.setView([D.pos.lat, D.pos.lng], 14); } map.off('click'); map.on('click', (e) => { if (!ride) { sendLoc(e.latlng.lat, e.latlng.lng); drawHeat(); } });
+    drawHeat(); const wn = () => { const e = $('#wn'); if (e) e.textContent = wellText(); }; wn(); D.wt = setInterval(wn, 30000);
+    D.hub = GE.hub($('#hubw'), { mode: 'driver', heading: 'Quiet right now? Make it count.', extra: { trips: st.trips } });
+    showOffer();
+  } else if (DEMO) showOffer();
 }
 function sendLoc(lat, lng, heading = 0, speed = 0) {
   D.pos = { lat, lng, heading, speed }; socket.emit('driver:location', D.pos);
@@ -589,28 +683,29 @@ async function toggleOnline() {
   try {
     if (next && !D.pos) { const p = await locate(); D.pos = p ? { lat: p.lat, lng: p.lng, heading: 0 } : { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1], heading: 0 }; if (!p) toast('GPS not available — using a demo location. Tap the map to move.'); }
     await api('/driver/status', 'POST', { online: next, lat: D.pos && D.pos.lat, lng: D.pos && D.pos.lng });
-    D.online = next; if (next) { startGps(); socket.emit('driver:location', D.pos); const { offers } = await api('/driver/offers'); D.offers = offers; } else D.offers = [];
+    D.online = next; D.onlineSince = next ? Date.now() : null; if (next) { startGps(); socket.emit('driver:location', D.pos); const { offers } = await api('/driver/offers'); D.offers = offers; } else D.offers = [];
     driverHome();
   } catch (e) { toast(e.message); }
 }
 function showOffer() {
   clearInterval(D.tick);
   D.offers = D.offers.filter((o) => o.expiresAt > Date.now());
-  if ((!D.online && !DEMO) || ride || !D.offers.length) { if ($('#overlay').dataset.offer) { closeOverlay(); delete $('#overlay').dataset.offer; } return; }
-  const o = D.offers[0], tot = 20000;
-  overlay(`<div class="row"><h2 style="margin:0">🔔 New ride request</h2><span class="tag">${VEH[o.vehicleType].icon} ${VEH[o.vehicleType].label}${o.pool ? ' · 👥 Pool' : ''}</span></div>
+  if ((!D.online && !DEMO) || ride || !D.offers.length) { if ($('#overlay').dataset.offer) { closeOverlay(); delete $('#overlay').dataset.offer; } if (D.hub) D.hub.resume(); return; }
+  const o = D.offers[0], tot = 20000, fee = Math.round(o.fare * 0.2), net = o.fare - fee;
+  if (D.hub) D.hub.pause('🔔 Ride request! Games are paused.');
+  if (D.lastOffer !== o.id) { D.lastOffer = o.id; GE.beep([660, 880, 1100]); GE.haptic(120); try { if ('speechSynthesis' in window && !GE.reduced()) speechSynthesis.speak(new SpeechSynthesisUtterance('New ride request')); } catch {} }
+  overlay(`<div class="offer"><div class="row"><h2 style="margin:0">🔔 New ride</h2><span class="tag">${VEH[o.vehicleType].icon} ${VEH[o.vehicleType].label}${o.pool ? ' · 👥 Pool' : ''}</span></div>
     <div class="timer"><i id="tbar" style="width:100%"></i></div>
-    <div class="kv" style="margin:10px 0"><span>Pickup</span><b>${esc(o.stops[0].label)}</b>${o.stops.slice(1, -1).map((s, i) => `<span>Stop ${i + 1}</span><span>${esc(s.label)}</span>`).join('')}<span>Drop</span><b>${esc(o.stops[o.stops.length - 1].label)}</b>
-    <span>Distance</span><b>${o.km} km${o.distToPickup != null ? ` <span class="muted small">(${o.distToPickup} km to pickup)</span>` : ''}</b><span>Payment</span><span>${o.payment}</span></div>
-    <div class="row"><span class="muted">Fare</span><span class="price" style="font-size:28px">${inr(o.fare)}</span></div>
-    <div class="row" style="gap:10px"><button class="btn red" id="rj">Reject</button><button class="btn" id="ac">Accept</button></div>`);
+    <div style="text-align:center"><div class="small muted">You earn</div><div class="money">${inr(net)}</div><div class="fee">${inr(o.fare)} fare − ${inr(fee)} platform fee (20%). Shown in full, nothing hidden.</div></div>
+    <div class="legs"><div><b>${o.distToPickup != null ? o.distToPickup + ' km' : '—'}</b>to pickup</div><div><b>${o.km} km</b>trip distance</div></div>
+    <div class="kv" style="margin:6px 0"><span>Pickup</span><b>${esc(o.stops[0].label)}</b>${o.stops.slice(1, -1).map((s, i) => `<span>Stop ${i + 1}</span><span>${esc(s.label)}</span>`).join('')}<span>Drop</span><b>${esc(o.stops[o.stops.length - 1].label)}</b><span>Payment</span><span>${o.payment}</span></div>
+    <div id="sl"></div><button class="btn light" id="rj">Not now (no penalty)</button></div>`);
   $('#overlay').dataset.offer = '1';
   const bar = () => { const left = o.expiresAt - Date.now(); const b = $('#tbar'); if (b) b.style.width = Math.max(0, left / tot * 100) + '%'; if (left <= 0) { clearInterval(D.tick); D.offers = D.offers.filter((x) => x.id !== o.id); showOffer(); } };
   D.tick = setInterval(bar, 250);
   $('#rj').onclick = async () => { D.offers = D.offers.filter((x) => x.id !== o.id); api(`/rides/${o.id}/reject`, 'POST').catch(() => {}); showOffer(); };
-  $('#ac').onclick = async () => { try { ride = (await api(`/rides/${o.id}/accept`, 'POST')).ride; D.offers = []; closeOverlay(); delete $('#overlay').dataset.offer; driverTrip(); } catch (e) { toast(e.message); D.offers = D.offers.filter((x) => x.id !== o.id); showOffer(); } };
-}
-function driverTrip() {
+  GE.slider($('#sl'), { label: 'Swipe to accept', icon: '➜', onDone: async () => { try { ride = (await api(`/rides/${o.id}/accept`, 'POST')).ride; D.offers = []; closeOverlay(); delete $('#overlay').dataset.offer; if (D.hub) { D.hub.destroy(); D.hub = null; } clearInterval(D.wt); driverTrip(); } catch (e) { toast(e.message); D.offers = D.offers.filter((x) => x.id !== o.id); showOffer(); } } });
+}function driverTrip() {
   const r = ride, last = r.stops[r.stops.length - 1];
   if (r.status === 'payment') return driverPayment();
   if (!$('#sh')) { ROOT.innerHTML = `<div class="top"><div class="logo">Go Easy</div><div class="sub" id="ts"></div></div><div class="mapbox" id="mb"></div><div class="sheet" id="sh"></div>`; placeMap($('#mb')); clearMap(); drawStops(r.stops); drawRoute(r.geometry, false); map.off('click'); const g = D.pos || r.stops[0]; map.setView([g.lat, g.lng], 14); mark('me', g, emoji(VEH[me.vehicle.type].icon)); }
@@ -698,13 +793,28 @@ async function startSim() {
 }
 
 async function driverEarnings() {
-  parkMap(); ROOT.innerHTML = `<div class="top"><div class="logo">Earnings</div></div><div class="content" id="ct"><div class="spin"></div></div>${dNav('earn')}`; bindDNav();
-  const s = await api('/driver/stats');
-  $('#ct').innerHTML = `<div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat"><span class="small muted">Today</span><b>${inr(s.today.amount)}</b><span class="small muted">${s.today.trips} trips</span></div><div class="stat"><span class="small muted">Lifetime</span><b>${inr(s.lifetime)}</b><span class="small muted">${s.trips} trips</span></div></div>
-    <h3>Daily earnings</h3>${s.daily.map((d) => `<div class="hist row"><span>${new Date(d.date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}<div class="small muted">${d.trips} trips</div></span><b>${inr(d.amount)}</b></div>`).join('') || '<p class="muted">Complete rides to see daily earnings.</p>'}
-    <p class="small muted">Earnings shown after Go Easy's 20% platform fee.</p>`;
+  parkMap(); ROOT.innerHTML = `<div class="top"><div class="logo">Earnings</div><h1 class="greet">Every rupee, shown</h1><span class="promise">Fair pay. No hidden cuts.</span></div><div class="content" id="ct"><div class="spin"></div></div>${dNav('earn')}`; bindDNav();
+  const s = await api('/driver/stats'), gross = (n) => Math.round(n / 0.8), week = s.daily.filter((d) => Date.now() - d.date < 7 * 864e5).reduce((a, d) => a + d.amount, 0);
+  if (!$('#ct')) return;
+  $('#ct').innerHTML = `<div class="stats" style="grid-template-columns:1fr 1fr"><div class="stat"><span class="small muted">Today</span><b>${inr(s.today.amount)}</b><span class="small muted">${s.today.trips} trips</span></div><div class="stat"><span class="small muted">Last 7 days</span><b>${inr(week)}</b><span class="small muted">after fee</span></div></div>
+    <div class="card"><h3 style="font-size:16px">🧾 How today adds up</h3><div class="kv"><span>Passenger fares</span><b>${inr(gross(s.today.amount))}</b><span>Go Easy fee (20%)</span><b>−${inr(gross(s.today.amount) - s.today.amount)}</b><span>You keep</span><b>${inr(s.today.amount)}</b></div><p class="small muted" style="margin:8px 0 0">The fee is flat: 20% on every ride, no other deductions.</p></div>
+    <button class="btn" id="co" ${s.today.amount ? '' : 'disabled'}>⚡ Cash out ${inr(s.today.amount)} now (demo)</button>
+    <h3 class="sect">Trip by trip</h3><div id="th"><div class="spin"></div></div>
+    <h3 class="sect">Daily totals</h3>${s.daily.map((d) => `<div class="hist row"><span>${new Date(d.date).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}<div class="small muted">${d.trips} trips</div></span><b>${inr(d.amount)}</b></div>`).join('') || '<p class="muted">Complete rides to see daily earnings.</p>'}
+    <p class="small muted">Lifetime: ${inr(s.lifetime)} over ${s.trips} trips.</p>`;
+  const co = $('#co'); if (co) co.onclick = () => { GE.confetti(1600); toast('💸 ' + inr(s.today.amount) + ' on its way to your UPI (demo, no real transfer)'); };
+  api('/rides/history').then(({ rides }) => { const el = $('#th'); if (!el) return; el.innerHTML = rides.filter((r) => r.status === 'completed').slice(0, 8).map((r) => `<div class="hist"><div class="row"><b>${esc(r.stops[r.stops.length - 1].label.split(',')[0])}</b><b>${inr(r.fare * 0.8)}</b></div><div class="small muted">${new Date(r.completedAt || r.createdAt).toLocaleString()} · fare ${inr(r.fare)} − fee ${inr(r.fare * 0.2)}</div></div>`).join('') || '<p class="muted small">No completed trips yet.</p>'; }).catch(() => {});
 }
-async function driverFeedback() {
+async function driverCard() {
+  parkMap(); ROOT.innerHTML = `<div class="top"><div class="logo">Your card</div><h1 class="greet">Player stats</h1></div><div class="content" id="ct"><div class="spin"></div></div>${dNav('card')}`; bindDNav();
+  const s = await api('/driver/stats').catch(() => ({ trips: 0, rating: null })), pf = GE.profile({ trips: s.trips });
+  if (!$('#ct')) return;
+  const extra = [['⭐', '4.8+ rating', (s.rating || 0) >= 4.8], ['🏁', '100 trips', s.trips >= 100], ['🛡️', 'Docs verified', true]];
+  $('#ct').innerHTML = collCard(me.name, me.avatar, pf, (s.rating ? '★ ' + s.rating + ' · ' : '') + s.trips + ' trips') +
+    `<div class="card"><h3 style="font-size:16px">📄 Documents</h3><div class="kv"><span>Driving licence</span><b>✔ Verified</b><span>Vehicle RC</span><b>✔ Verified</b><span>Insurance</span><b>✔ Valid</b></div><p class="small muted" style="margin:6px 0 0">Demo data: documents are not checked in this prototype.</p></div>
+    <h3 class="sect">Badges</h3>${badgeGrid({ badges: extra.map(([i, n, ok]) => ({ i, n, ok })).concat(pf.badges.slice(0, 5)) })}
+    <h3 class="sect">Rewards this week</h3><div class="card"><div class="kv"><span>XP earned</span><b>${pf.week}</b><span>Day streak</span><b>${pf.streak} 🔥</b><span>Games played</span><b>${pf.plays}</b></div></div>`;
+}async function driverFeedback() {
   parkMap(); ROOT.innerHTML = `<div class="top"><div class="logo">Passenger feedback</div></div><div class="content" id="ct"><div class="spin"></div></div>${dNav('fb')}`; bindDNav();
   const { feedback } = await api('/driver/feedback');
   $('#ct').innerHTML = feedback.map((f) => `<div class="card"><div class="row"><b>${esc(f.from)}</b><span>${'★'.repeat(f.stars)}${'☆'.repeat(5 - f.stars)}</span></div>${f.problem ? `<span class="tag bad">${esc(f.problem)}</span>` : ''}<p style="margin:6px 0">${esc(f.comment) || '<span class="muted">No comment</span>'}</p><div class="small muted">${new Date(f.at).toLocaleString()}</div></div>`).join('') || '<p class="muted">No feedback yet.</p>';

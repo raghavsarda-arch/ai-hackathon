@@ -251,13 +251,22 @@ app.get('/api/places', auth, (req, res) => {
   res.json({ places: out });
 });
 
+app.post('/api/nearby', auth, needRole('passenger'), (req, res) => { // home screen: show drivers around the rider
+  const p = req.body || {}; if (!validPt(p)) return res.status(400).json({ error: 'Invalid location' });
+  placeFleet(cleanPt(p)); broadcastDrivers(); res.json({ ok: true });
+});
 app.post('/api/fare', auth, async (req, res) => {
   const pts = ((req.body || {}).points || []);
   if (pts.length < 2 || pts.length > 6 || !pts.every(validPt)) return res.status(400).json({ error: 'Pickup and drop locations are required' });
   placeFleet(pts[0]);
   const r = await route(pts);
   const surge = surgeFactor(), fares = {};
-  for (const t in VEHICLES) { const q = quoteFor(t, r.km, r.min, surge); fares[t] = { ...VEHICLES[t], fare: q.fare }; }
+  for (const t in VEHICLES) {
+    const q = quoteFor(t, r.km, r.min, surge), v = VEHICLES[t], mn = (r.km / cityKmh(t)) * 60;
+    const parts = { base: Math.round(v.base), distance: Math.round(v.perKm * r.km), time: Math.round(v.perMin * mn) };
+    parts.other = q.fare - parts.base - parts.distance - parts.time; // demand (shown upfront) or minimum-fare top-up
+    fares[t] = { ...v, fare: q.fare, parts, typical: Math.max(...Object.values(q.bench)) };
+  }
   res.json({ km: +r.km.toFixed(1), min: Math.round((r.km / cityKmh('car_nonac')) * 60), geometry: r.geometry, surge, fares, source: r.source, pool: poolOffer(r.geometry, r.km) });
 });
 

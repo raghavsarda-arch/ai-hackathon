@@ -4,36 +4,50 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Go Easy — Passenger & Driver side by side</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=DM+Sans:wght@400;500;700&display=swap">
 <style>
-body{margin:0;font:15px system-ui,sans-serif;background:#0f1218;color:#eef0f4}
-h1{font-size:18px;margin:0;padding:14px 20px}
-.how{padding:0 20px 12px;color:#9aa3b2;font-size:13px;max-width:1000px}
-.wrap{display:flex;gap:24px;justify-content:center;flex-wrap:wrap;padding:0 16px 24px}
+:root{--ink:#17122E;--bg:#FFF4DC;--card:#fff;--muted:#5E5878;--line:#E6DCC0;--edge:#17122E;--sh:#17122E;--lime:#C6FF3D;--pink:#FF4D9D;--uv:#6C3BFF;--sun:#FFD23F;--sky:#3DD6FF;--mint:#2EE6A6;--display:'Bricolage Grotesque','Segoe UI Black',system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--ink:#F6F2FF;--bg:#120E26;--card:#1E1838;--muted:#B4ACDB;--line:#34295F;--edge:#A394FF;--sh:#6C3BFF}}
+*{box-sizing:border-box}
+body{margin:0;font:15px 'DM Sans',system-ui,sans-serif;background:var(--bg) radial-gradient(var(--line) 1.3px,transparent 1.3px) 0 0/20px 20px;color:var(--ink);min-height:100vh}
+h1{font:800 clamp(26px,4vw,40px)/1.05 var(--display);margin:0;padding:22px 22px 6px;letter-spacing:-.02em}
+h1 span{background:var(--lime);color:#17122E;border:3px solid var(--edge);border-radius:12px;padding:0 10px;box-shadow:4px 4px 0 var(--sh);display:inline-block;transform:rotate(-1.5deg)}
+.how{padding:6px 22px 10px;color:var(--muted);font-size:14px;max-width:1040px;font-weight:500}
+.how b{color:var(--ink)}
+.pres{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:4px 22px 14px;padding:10px 14px;background:var(--card);border:3px solid var(--edge);border-radius:18px;box-shadow:5px 5px 0 var(--sh);max-width:1040px}
+.pres b{font-family:var(--display)}
+.pres button{background:var(--pink);color:#17122E;border:3px solid var(--edge);border-radius:12px;padding:7px 14px;cursor:pointer;font:800 14px 'DM Sans',sans-serif;box-shadow:3px 3px 0 var(--sh)}
+.pres button:active{transform:translate(2px,2px);box-shadow:none}
+.wrap{display:flex;gap:34px;justify-content:center;flex-wrap:wrap;padding:6px 16px 36px}
 .col{text-align:center}
-.col>b{display:block;margin-bottom:8px}
-.phone{width:400px;height:780px;max-height:84vh;border:6px solid #2a2f3a;border-radius:28px;background:#fff;overflow:hidden;position:relative;display:flex;flex-direction:column;text-align:left}
-iframe{border:0;width:100%;flex:1;min-height:0;background:#fff}
-.bar{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#0b6b3a;color:#fff;font-weight:700}
-.bar button{background:rgba(255,255,255,.18);color:#fff;border:0;border-radius:10px;padding:6px 10px;cursor:pointer;font:inherit}
-.gal{flex:1;overflow:auto;background:#eef0f4;color:#12151c;padding:12px}
-.gal h2{margin:2px 0 4px;font-size:18px}.gal p{margin:0 0 10px;color:#6b7280;font-size:13px}
-.card{display:flex;gap:12px;align-items:center;background:#fff;border:1px solid #e4e7ec;border-radius:16px;padding:12px;margin-bottom:10px;cursor:pointer}
-.card:hover{border-color:#14a85a}
-.card.ring{border-color:#d92d20;box-shadow:0 0 0 3px rgba(217,45,32,.18);animation:pl 1s infinite}
-@keyframes pl{50%{box-shadow:0 0 0 7px rgba(217,45,32,.05)}}
-.av{width:54px;height:54px;border-radius:50%;background:#dcfae6;display:grid;place-items:center;font-size:30px;flex:none}
-.card.w .av{background:#fce7f3}
-.nm{font-weight:700}.sub{font-size:12.5px;color:#6b7280}
-.tag{display:inline-block;font-size:11.5px;padding:1px 8px;border-radius:99px;background:#f3f5f8;border:1px solid #e4e7ec;margin-right:4px}
-.tag.w{background:#fce7f3;border-color:#fbcfe8;color:#9d174d}.tag.ok{background:#dcfae6;color:#067647;border-color:#abefc6}.tag.bad{background:#fee4e2;color:#b42318;border-color:#fecdca}.tag.warn{background:#fef0c7;color:#93370d;border-color:#fedf89}
-.banner{background:#fee4e2;color:#b42318;border-radius:12px;padding:10px 12px;margin-bottom:10px;font-weight:600;font-size:13.5px}
+.col>b{display:inline-block;margin-bottom:12px;font:800 16px var(--display);background:var(--sun);color:#17122E;border:3px solid var(--edge);border-radius:99px;padding:3px 16px;box-shadow:3px 3px 0 var(--sh);transform:rotate(-1deg)}
+.col:nth-child(2)>b{background:var(--sky);transform:rotate(1deg)}
+.phone{width:400px;height:780px;max-height:84vh;border:5px solid var(--edge);border-radius:34px;background:var(--bg);overflow:hidden;position:relative;display:flex;flex-direction:column;text-align:left;box-shadow:10px 10px 0 var(--sh)}
+iframe{border:0;width:100%;flex:1;min-height:0;background:var(--bg)}
+.bar{display:flex;align-items:center;gap:10px;padding:11px 14px;background:var(--uv);color:#fff;font:800 16px var(--display);border-bottom:4px solid var(--edge)}
+.bar button{background:var(--lime);color:#17122E;border:3px solid var(--edge);border-radius:10px;padding:4px 10px;cursor:pointer;font:800 13px 'DM Sans',sans-serif;box-shadow:2px 2px 0 var(--sh)}
+.gal{flex:1;overflow:auto;background:transparent;color:var(--ink);padding:14px}
+.gal h2{margin:2px 0 4px;font:800 22px var(--display)}.gal p{margin:0 0 12px;color:var(--muted);font-size:13px;font-weight:500}
+.card{display:flex;gap:12px;align-items:center;background:var(--card);border:3px solid var(--edge);border-radius:20px;padding:12px;margin-bottom:14px;cursor:pointer;box-shadow:4px 4px 0 var(--sh);transition:transform .1s,box-shadow .1s}
+.card:hover{transform:translate(-2px,-2px) rotate(-.4deg);box-shadow:7px 7px 0 var(--sh)}
+.card:active{transform:translate(3px,3px);box-shadow:0 0 0 var(--sh)}
+.card.ring{background:var(--pink);color:#17122E;animation:pl 1s infinite}
+@keyframes pl{50%{transform:scale(1.02) rotate(.4deg)}}
+.av{width:58px;height:58px;border-radius:18px;background:var(--lime);border:3px solid var(--edge);display:grid;place-items:center;font-size:32px;flex:none;transform:rotate(-4deg);box-shadow:2px 2px 0 var(--sh)}
+.card.w .av{background:var(--pink)}
+.nm{font:800 17px var(--display)}.sub{font-size:12.5px;color:var(--muted);font-weight:500}.card.ring .sub{color:#2a2650}
+.tag{display:inline-block;font-size:11.5px;padding:1px 8px;border:2px solid var(--edge);border-radius:99px;background:var(--card);margin-right:4px;font-weight:800;color:#17122E}
+.tag.w{background:var(--pink)}.tag.ok{background:var(--mint)}.tag.bad{background:var(--pink)}.tag.warn{background:var(--sun)}
+.banner{background:var(--pink);color:#17122E;border:3px solid var(--edge);border-radius:16px;padding:10px 12px;margin-bottom:12px;font-weight:800;font-size:13.5px;box-shadow:3px 3px 0 var(--sh)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
-<h1>🚖 Go Easy — live demo of both sides</h1>
+<h1><span>🚖 Go Easy</span> live demo, both sides</h1>
 <div class="how">1) <b>Passenger</b> (left): pick any passenger profile, then <b>Where to?</b> → pick places anywhere in India (e.g. MG Road → Indiranagar) → choose any vehicle (even <b>Auto for Women</b>) → <b>Book</b>. 2) <b>Drivers</b> (right): the matching driver profile opens automatically with a ride request — or tap any profile yourself to see that driver's complete app. 3) <b>Accept</b>, then follow the steps. Each passenger has their own ride OTP, shown on their profile card and in the ride screen. Keep the driver's screen open while a trip is running.</div>
-<div class="how" style="color:#c7d2e0"><b>🎭 Presenter controls:</b> once a ride is <b>in progress</b> (autopilot driver), press
-  <button id="dev" style="background:#d92d20;color:#fff;border:0;border-radius:8px;padding:5px 10px;cursor:pointer;font:inherit">⚠️ Simulate route deviation</button>
+<div class="pres"><b>🎭 Presenter controls</b><span>Once a ride is <b>in progress</b> (autopilot driver), press</span>
+  <button id="dev">⚠️ Simulate route deviation</button>
   to make the vehicle leave the planned route and watch the AI Safety Guardian alert the passenger. <span id="devmsg"></span></div>
 <div class="wrap">
   <div class="col"><b>👤 Passenger</b><div class="phone" id="pp"></div></div>

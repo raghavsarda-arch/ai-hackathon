@@ -248,16 +248,19 @@ async function passengerHome() {
   parkMap();
   try { P.recents = (await api('/places')).places; } catch {}
   let sched = []; try { sched = (await api('/rides/scheduled')).rides; } catch {}
-  ROOT.innerHTML = `<div class="top"><div class="row"><div class="logo">Go Easy</div><span class="small">${me.avatar || '👤'} ${esc(me.name)}</span></div><div class="sub">📍 <span id="loc">${esc(P.cur ? P.cur.label : 'Locating you…')}</span></div></div>
+  const hr = new Date().getHours(), hello = hr < 12 ? 'Good morning' : hr < 17 ? 'Good afternoon' : 'Good evening', first = esc((me.name || '').split(' ')[0]);
+  ROOT.innerHTML = `<div class="top"><div class="row"><div class="logo">🚖 Go Easy</div><span class="chip-user">${me.avatar || '👤'} ${esc(me.name)}</span></div><h1 class="greet">${hello}, ${first}</h1><div class="sub">📍 <span id="loc">${esc(P.cur ? P.cur.label : 'Locating you…')}</span></div></div>
     <div class="content"><div class="where" id="wh">🔍 Where to?</div>
+    <div class="quick">${[['bike', '🏍️', 'Bike'], ['auto', '🛺', 'Auto'], ['car_nonac', '🚗', 'Cab'], ['auto_women', '👩', 'Women']].map(([k, i, l]) => `<button data-q="${k}"><span>${i}</span>${l}</button>`).join('')}</div>
     <div class="aicard" id="ai"><span class="aiic">✨</span><div><b>Ask Go Easy AI</b><div class="small">Say or type where you want to go: English, हिन्दी, ಕನ್ನಡ</div></div><span class="aimic">🎤</span></div>
-    ${sched.length ? `<h3 style="margin-top:18px">📅 Scheduled rides</h3>${sched.map((s) => `<div class="card"><div class="row"><div><b>${esc(fmtAt(s.scheduledAt))}</b><div class="small muted">${esc(s.stops[0].label.split(',')[0])} → ${esc(s.stops[s.stops.length - 1].label.split(',')[0])}</div><div class="small muted">${(VEH[s.vehicleType] || {}).icon || ''} ${esc((VEH[s.vehicleType] || {}).label || s.vehicleType)} · about ${inr(s.fare)} · driver is assigned about 5 min before</div></div><button class="schx" data-id="${s.id}" style="width:auto">Cancel</button></div></div>`).join('')}` : ''}
-    <h3 style="margin-top:18px">${P.recents.length ? 'Recent & saved places' : 'No saved places yet'}</h3>
+    ${sched.length ? `<h3 class="sect">📅 Scheduled rides</h3>${sched.map((s) => `<div class="card"><div class="row"><div><b>${esc(fmtAt(s.scheduledAt))}</b><div class="small muted">${esc(s.stops[0].label.split(',')[0])} → ${esc(s.stops[s.stops.length - 1].label.split(',')[0])}</div><div class="small muted">${(VEH[s.vehicleType] || {}).icon || ''} ${esc((VEH[s.vehicleType] || {}).label || s.vehicleType)} · about ${inr(s.fare)} · driver is assigned about 5 min before</div></div><button class="schx" data-id="${s.id}" style="width:auto">Cancel</button></div></div>`).join('')}` : ''}
+    <h3 class="sect">${P.recents.length ? 'Recent & saved places' : 'No saved places yet'}</h3>
     ${P.recents.map((p, i) => `<div class="place" data-i="${i}"><div class="pi">🕘</div><div><b>${esc(p.label.split(',')[0])}</b><div class="small muted">${esc(p.label)}</div></div></div>`).join('')}
     <p class="small muted" style="margin-top:14px">Your trips will appear here after you ride.</p></div>${pNav('home')}`;
   bindPNav();
   $('#wh').onclick = () => passengerWhere();
   $('#ai').onclick = () => openAssistant();
+  ROOT.querySelectorAll('.quick button').forEach((b) => b.onclick = () => { P.vtype = b.dataset.q; passengerWhere(); });
   ROOT.querySelectorAll('.schx').forEach((b) => b.onclick = async () => { try { await api('/rides/' + b.dataset.id + '/cancel', 'POST'); toast('Scheduled ride cancelled'); } catch (e) { toast(e.message); } passengerHome(); });
   ROOT.querySelectorAll('.place').forEach((el) => el.onclick = () => { const p = P.recents[+el.dataset.i]; P.stops[P.stops.length - 1] = { ...p }; passengerWhere(); });
   if (!P.cur) { P.cur = await locate(); const l = $('#loc'); if (l) l.textContent = P.cur ? P.cur.label : 'Location unavailable — set pickup manually'; }

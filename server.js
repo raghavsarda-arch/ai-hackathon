@@ -683,9 +683,9 @@ app.get('/api/pickup/suggest', auth, async (req, res) => {
 /* ---- 5. Ride pooling: AI route-overlap matching with a co-rider (demo co-rider is simulated) ---- */
 const POOL_RIDERS = [{ name: 'Rohan', avatar: '🧑' }, { name: 'Priya', avatar: '👩' }, { name: 'Arjun', avatar: '🧑' }, { name: 'Sneha', avatar: '👩' }, { name: 'Imran', avatar: '🧑' }, { name: 'Meera', avatar: '👩' }];
 function poolOffer(geo, km) {
-  if (!geo || geo.length < 3 || km < 2) return null;
+  if (!geo || geo.length < 3 || km < 1) return null;
   const cum = [0]; for (let i = 1; i < geo.length; i++) cum.push(cum[i - 1] + haversine({ lat: geo[i - 1][0], lng: geo[i - 1][1] }, { lat: geo[i][0], lng: geo[i][1] }));
-  const total = cum[cum.length - 1]; if (total < 1.5) return null;
+  const total = cum[cum.length - 1]; if (total < 0.8) return null;
   const h = Math.abs(Math.round(geo[0][0] * 1e4 + geo[0][1] * 1e4)), at = (f) => Math.max(1, cum.findIndex((c) => c >= total * f));
   const bi = at(0.14 + (h % 9) / 100), di = at(0.84 + (h % 11) / 100), shared = Math.max(0, (cum[di] - cum[bi]) / total), rider = POOL_RIDERS[h % POOL_RIDERS.length];
   return { discountPct: Math.round(18 + shared * 14), overlapPct: Math.round(shared * 100), rider, boardsAfterM: Math.round(cum[bi] * 1000), leavesBeforeEndM: Math.round((total - cum[di]) * 1000), simulated: true };

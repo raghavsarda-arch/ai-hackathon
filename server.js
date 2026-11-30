@@ -391,19 +391,45 @@ function runBot(rideId) {
 app.post('/api/rides', auth, needRole('passenger'), async (req, res) => {
   const { stops, vehicleType, payment } = req.body || {};
   if (!Array.isArray(stops) || stops.length < 2 || stops.length > 6 || !stops.every(validPt) || !VEHICLES[vehicleType]) return res.status(400).json({ error: 'Invalid ride request' });
-  if (Object.values(db.rides).some((r) => r.passengerId === req.user.id && ACTIVE.includes(r.status))) return res.status(409).json({ error: 'You already have an active ride' });
+  const schedAt = Number((req.body || {}).scheduledAt) || 0;
+  if (schedAt) {
+    if (schedAt < Date.now() + 2 * 60000) return res.status(400).json({ error: 'Pick a time at least 2 minutes from now' });
+    if (schedAt > Date.now() + 7 * 864e5) return res.status(400).json({ error: 'You can schedule up to 7 days ahead' });
+    if (Object.values(db.rides).filter((r) => r.passengerId === req.user.id && r.status === 'scheduled').length >= 5) return res.status(409).json({ error: 'You can have up to 5 scheduled rides' });
+  } else if (Object.values(db.rides).some((r) => r.passengerId === req.user.id && ACTIVE.includes(r.status))) return res.status(409).json({ error: 'You already have an active ride' });
   const pts = stops.map(cleanPt), rt = await route(pts), surge = surgeFactor();
   const ride = {
-    id: id(), passengerId: req.user.id, driverId: null, status: 'requested', stops: pts, vehicleType,
+    id: id(), passengerId: req.user.id, driverId: null, status: schedAt ? 'scheduled' : 'requested', scheduledAt: schedAt || undefined, stops: pts, vehicleType,
     km: +rt.km.toFixed(1), kmh: cityKmh(vehicleType), min: Math.round((rt.km / cityKmh(vehicleType)) * 60), geometry: rt.geometry, surge, fare: quoteFor(vehicleType, rt.km, rt.min, surge).fare,
     payment: payment === 'online' ? 'online' : 'cash', otp: req.user.otp, createdAt: Date.now(), paid: false, shareKey: id(),
   };
   ride.pool = poolOffer(rt.geometry, rt.km); // AI route-overlap match with a co-rider (simulated demo rider)
-  if ((req.body || {}).pool && ride.pool) { ride.isPool = true; ride.fareSolo = ride.fare; ride.fare = Math.round(ride.fare * (1 - ride.pool.discountPct / 100)); }
+  if ((req.body || {}).pool && ride.pool && !schedAt) { ride.isPool = true; ride.fareSolo = ride.fare; ride.fare = Math.round(ride.fare * (1 - ride.pool.discountPct / 100)); }
   db.rides[ride.id] = ride; save();
+  if (schedAt) { armScheduled(ride); return res.json({ ride: rideView(ride, 'passenger') }); }
   placeFleet(pts[0]);
   startDispatch(ride);
   res.json({ ride: rideView(ride, 'passenger') });
+});
+
+/* Scheduled rides: held until shortly before pickup time, then dispatched like a normal request */
+const SCHED_LEAD = 5 * 60000, schedTimers = new Map();
+function armScheduled(r) {
+  clearTimeout(schedTimers.get(r.id));
+  const wait = Math.min(Math.max(0, r.scheduledAt - SCHED_LEAD - Date.now()), 2 ** 31 - 1);
+  schedTimers.set(r.id, setTimeout(() => releaseScheduled(r.id), wait));
+}
+function releaseScheduled(rid) {
+  schedTimers.delete(rid);
+  const r = db.rides[rid]; if (!r || r.status !== 'scheduled') return;
+  if (r.scheduledAt - SCHED_LEAD - Date.now() > 1000) return armScheduled(r); // timer fired early (long delays)
+  if (Object.values(db.rides).some((x) => x.passengerId === r.passengerId && ACTIVE.includes(x.status))) { r.status = 'cancelled'; r.cancelledBy = 'system'; save(); return; }
+  r.status = 'requested'; r.createdAt = Date.now(); save();
+  placeFleet(r.stops[0]); startDispatch(r); push(r);
+}
+app.get('/api/rides/scheduled', auth, needRole('passenger'), (req, res) => {
+  const rides = Object.values(db.rides).filter((r) => r.passengerId === req.user.id && r.status === 'scheduled').sort((a, b) => a.scheduledAt - b.scheduledAt).map((r) => { const v = rideView(r, 'passenger'); delete v.geometry; return v; });
+  res.json({ rides });
 });
 
 app.get('/api/rides/active', auth, (req, res) => {
@@ -497,6 +523,7 @@ app.post('/api/rides/:id/cancel', auth, (req, res) => {
   const r = getRide(req, res); if (!r) return;
   const isP = r.passengerId === req.user.id, isD = r.driverId === req.user.id;
   if (!isP && !isD) return res.status(403).json({ error: 'Not your ride' });
+  if (r.status === 'scheduled' && isP) { clearTimeout(schedTimers.get(r.id)); schedTimers.delete(r.id); r.status = 'cancelled'; r.cancelledBy = 'passenger'; save(); return res.json({ ok: true }); }
   if (!['requested', 'matched', 'arriving', 'arrived'].includes(r.status)) return res.status(409).json({ error: 'Ride cannot be cancelled now' });
   if (isD) { // driver backs out: re-dispatch to other drivers
     const old = r.driverId; r.driverId = null; r.status = 'requested'; r.excluded = (r.excluded || []).concat(old); save();
@@ -623,15 +650,36 @@ const AI_KEY = process.env.ANTHROPIC_API_KEY, AI_MODEL = process.env.AI_MODEL ||
 const AI_SYSTEM = `You are the booking assistant inside "Go Easy", an Indian ride-hailing app. The user speaks or types in English, Hindi, Kannada or a mix.
 Reply with ONE JSON object only, no other text:
 {"intent":"book"|"question"|"chat","pickup":string|"current"|null,"drop":string|null,"vehicle":"bike"|"scooty"|"auto"|"auto_women"|"car_nonac"|"car_ac"|"cab_xl"|null,"when":string|null,"reply":string}
-Rules: keep place names exactly as the user said them (do not translate), and add the city only if the user said it. Use "current" for pickup when they say from here / my location or do not mention a pickup. Use vehicle "auto_women" when they ask for women drivers / ladies / safe auto for women. "when" is the time they mention (e.g. "6 pm") or null. "reply" is one short friendly sentence in the user's own language confirming what you understood, or answering their question (fares are in rupees; fare = base + distance + time, higher with demand/surge). Never invent a place the user did not mention.`;
+Rules: keep place names exactly as the user said them (do not translate), and add the city only if the user said it. Use "current" for pickup when they say from here / my location or do not mention a pickup. Use vehicle "auto_women" when they ask for women drivers / ladies / safe auto for women. "when" is only the pickup time they mention, in simple form such as "6 pm", "tomorrow 7:30 am", "in 30 minutes" (never put the time inside pickup or drop), or null for right now. "reply" is one short friendly sentence in the user's own language confirming what you understood, or answering their question (fares are in rupees; fare = base + distance + time, higher with demand/surge). Never invent a place the user did not mention.`;
 async function claudeJSON(system, user) {
   const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': AI_KEY, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({ model: AI_MODEL, max_tokens: 400, system, messages: [{ role: 'user', content: user }] }), signal: AbortSignal.timeout(12000) });
   const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'AI error');
   const t = (j.content || []).map((c) => c.text || '').join(''), m = t.match(/\{[\s\S]*\}/); return JSON.parse(m[0]);
 }
+/* Turn "6 pm", "tomorrow 7:30 am", "in 30 minutes", "शाम 6 बजे" into a timestamp (India time) */
+const WHEN_RE = /\b(?:(?:today|tomorrow|tonight)\s+)?(?:(?:at|by|around|for)\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:at|by|around|for)\s+(?:tomorrow\s+)?\d{1,2}(?::\d{2})\b|\b(?:at|by|around|for)\s+\d{1,2}\b(?!\s*(?:km|rd|road|th|st|nd))|\bin\s+\d+\s*(?:min\w*|hours?|hrs?)\b|(?:शाम|सुबह|रात|दोपहर|कल)?\s*\d{1,2}\s*बजे|(?:ಸಂಜೆ|ಬೆಳಿಗ್ಗೆ|ರಾತ್ರಿ|ನಾಳೆ)\s*\d{1,2}(?::\d{2})?/i;
+function parseWhen(s) {
+  if (!s) return null;
+  const low = String(s).toLowerCase(), IST = 19800000, now = Date.now();
+  let m = low.match(/in\s+(\d+(?:\.\d+)?)\s*(min\w*|hours?|hrs?)/);
+  if (m) return now + Math.round(+m[1] * (m[2][0] === 'h' ? 3600000 : 60000));
+  m = low.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
+  if (!m) return null;
+  let h = +m[1], mi = +(m[2] || 0); const ap = m[3];
+  if (h > 23 || mi > 59) return null;
+  const eve = /शाम|रात|दोपहर|evening|night|tonight|afternoon|ಸಂಜೆ|ರಾತ್ರಿ/.test(low), morn = /सुबह|morning|ಬೆಳಿಗ್ಗೆ/.test(low);
+  if (ap === 'pm' && h < 12) h += 12; else if (ap === 'am' && h === 12) h = 0; else if (!ap && eve && h < 12) h += 12;
+  const b = new Date(now + IST);
+  let t = Date.UTC(b.getUTCFullYear(), b.getUTCMonth(), b.getUTCDate(), h, mi) - IST;
+  if (/tomorrow|\bkal\b|कल|ನಾಳೆ/.test(low)) t += 864e5;
+  else if (t <= now + 60000 && !ap && !eve && !morn && h < 12 && t + 12 * 3600000 > now + 60000) t += 12 * 3600000;
+  if (t <= now + 60000) t += 864e5;
+  return t;
+}
 function ruleParse(text, lang) { // offline fallback so the assistant still works without an API key
-  const t = text.trim(), low = t.toLowerCase();
+  const when = (text.match(WHEN_RE) || [null])[0];
+  const t = (when ? text.replace(WHEN_RE, ' ') : text).replace(/\s+/g, ' ').trim(), low = t.toLowerCase();
   let vehicle = null;
   if (/women|ladies|lady|महिला|ಮಹಿಳ/.test(low)) vehicle = 'auto_women'; else if (/cab xl|\bxl\b|6 seater|innova|एक्सएल/.test(low)) vehicle = 'cab_xl';
   else if (/\bac\b|a\/c|एसी|ಎಸಿ/.test(low)) vehicle = 'car_ac'; else if (/bike|बाइक|ಬೈಕ್/.test(low)) vehicle = 'bike'; else if (/scooty|scooter|स्कूटी/.test(low)) vehicle = 'scooty';
@@ -641,10 +689,9 @@ function ruleParse(text, lang) { // offline fallback so the assistant still work
   let pickup = 'current', drop = null;
   if (m) { pickup = strip(m[1]).replace(/^(?:book|get|need|want|an?|me|ek)\s+(?:an?\s+)?(?:auto|cab|car|bike|scooty|taxi)?\s*/i, '') || 'current'; drop = strip(m[2]); }
   else { const d = t.match(/\bto\s+(.+)$/i) || t.match(/(.+?)\s*(?:तक|जाना है|जाना|जाने|के लिए)(?:\s|$)/) || t.match(/(.+?)\s*(?:ಗೆ|ಕ್ಕೆ)(?:\s|$)/); if (d) drop = strip(d[1]).replace(/^(?:मुझे|मुझको|हमें|ಮುಂದೆ)\s+/, '').replace(/\s*(?:ऑटो|कार|कैब|बाइक|ಆಟೋ).*$/, '').trim() || null; }
-  const when = (t.match(/\b(?:at|by|around)\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i) || [])[1] || null;
   const vl = vehicle ? VEHICLES[vehicle].label : 'ride', to = drop || '…';
   const reply = lang === 'hi' ? `ठीक है! ${to} के लिए ${vl} बुक कर रहा हूँ।` : lang === 'kn' ? `ಸರಿ! ${to} ಗೆ ${vl} ಬುಕ್ ಮಾಡುತ್ತಿದ್ದೇನೆ.` : drop ? `Got it! ${vl} to ${to}.` : 'Tell me where you want to go, for example "Auto for women to Indiranagar".';
-  return { intent: drop ? 'book' : 'chat', pickup, drop, vehicle, when, reply };
+  return { intent: drop ? 'book' : 'chat', pickup, drop, vehicle, when: when ? when.trim() : null, reply };
 }
 app.post('/api/ai/assist', auth, async (req, res) => {
   const b = req.body || {}, text = String(b.text || '').slice(0, 300), lang = ['en', 'hi', 'kn'].includes(b.lang) ? b.lang : 'en';
@@ -653,7 +700,8 @@ app.post('/api/ai/assist', auth, async (req, res) => {
   if (AI_KEY) { try { out = await claudeJSON(AI_SYSTEM, `City context: ${String(b.city || 'unknown').slice(0, 40)}\nUser message: ${text}`); source = 'claude'; } catch (e) { console.log('AI error:', e.message); } }
   if (!out) out = ruleParse(text, lang);
   if (out.vehicle && !VEHICLES[out.vehicle]) out.vehicle = null;
-  res.json({ intent: out.intent || 'chat', pickup: out.pickup || 'current', drop: out.drop || null, vehicle: out.vehicle || null, when: out.when || null, reply: String(out.reply || '').slice(0, 300), source });
+  const at = parseWhen(out.when);
+  res.json({ intent: out.intent || 'chat', pickup: out.pickup || 'current', drop: out.drop || null, vehicle: out.vehicle || null, when: out.when || null, at: at && at < Date.now() + 7 * 864e5 ? at : null, reply: String(out.reply || '').slice(0, 300), source });
 });
 
 /* ---- 4. Smart pickup spot: suggest a nearby main-road meeting point so the driver reaches you faster ---- */
@@ -720,5 +768,6 @@ io.on('connection', (socket) => {
 });
 setInterval(broadcastDrivers, 5000);
 
+Object.values(db.rides).filter((r) => r.status === 'scheduled').forEach(armScheduled);
 if (require.main === module) server.listen(PORT, () => console.log(`Go Easy running at http://localhost:${PORT}`));
 module.exports = app; // lets serverless hosts (Vercel) import the Express app

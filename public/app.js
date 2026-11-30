@@ -53,8 +53,8 @@ const toPlace = (p, lat, lng) => {
 async function geocode(q, ref) {
   ref = ref || (typeof P !== 'undefined' && (P.stops[0].lat != null ? P.stops[0] : P.cur)) || { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
   const city = await cityFor(ref), bias = ref ? `&lat=${ref.lat}&lon=${ref.lng}&location_bias_scale=0.5` : '';
-  const photon = async (qq) => { try { const j = await (await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(qq)}&limit=15&lang=en&bbox=68,6,98,36${bias}`)).json(); return (j.features || []).filter((f) => !f.properties.countrycode || f.properties.countrycode === 'IN').map((f) => toPlace(f.properties, f.geometry.coordinates[1], f.geometry.coordinates[0])); } catch { return []; } };
-  const nominatim = async (qq) => { try { const vb = ref ? `&viewbox=${ref.lng - 0.5},${ref.lat + 0.5},${ref.lng + 0.5},${ref.lat - 0.5}` : ''; const j = await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=10&countrycodes=in&addressdetails=1' + vb + '&q=' + encodeURIComponent(qq))).json(); return j.map((x) => ({ label: x.display_name.split(',').slice(0, 3).join(','), full: x.display_name, lat: +x.lat, lng: +x.lon })); } catch { return []; } };
+  const photon = async (qq) => { try { const j = await (await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(qq)}&limit=15&lang=en&bbox=68,6,98,36${bias}`, { signal: AbortSignal.timeout(4500) })).json(); return (j.features || []).filter((f) => !f.properties.countrycode || f.properties.countrycode === 'IN').map((f) => toPlace(f.properties, f.geometry.coordinates[1], f.geometry.coordinates[0])); } catch { return []; } };
+  const nominatim = async (qq) => { try { const vb = ref ? `&viewbox=${ref.lng - 0.5},${ref.lat + 0.5},${ref.lng + 0.5},${ref.lat - 0.5}` : ''; const j = await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=10&countrycodes=in&addressdetails=1' + vb + '&q=' + encodeURIComponent(qq), { signal: AbortSignal.timeout(9000) })).json(); return j.map((x) => ({ label: x.display_name.split(',').slice(0, 3).join(','), full: x.display_name, lat: +x.lat, lng: +x.lon })); } catch { return []; } };
   const withCity = city && !q.toLowerCase().includes(city.toLowerCase()) ? q + ' ' + city : null;
   // Try the text as typed AND "<text> <city>" so local places in the user's city come first, like Uber/Rapido.
   let out = (await Promise.all([photon(q), withCity ? photon(withCity) : []])).flat();
@@ -247,15 +247,18 @@ async function locate() {
 async function passengerHome() {
   parkMap();
   try { P.recents = (await api('/places')).places; } catch {}
+  let sched = []; try { sched = (await api('/rides/scheduled')).rides; } catch {}
   ROOT.innerHTML = `<div class="top"><div class="row"><div class="logo">Go Easy</div><span class="small">${me.avatar || '👤'} ${esc(me.name)}</span></div><div class="sub">📍 <span id="loc">${esc(P.cur ? P.cur.label : 'Locating you…')}</span></div></div>
     <div class="content"><div class="where" id="wh">🔍 Where to?</div>
     <div class="aicard" id="ai"><span class="aiic">✨</span><div><b>Ask Go Easy AI</b><div class="small">Say or type where you want to go: English, हिन्दी, ಕನ್ನಡ</div></div><span class="aimic">🎤</span></div>
+    ${sched.length ? `<h3 style="margin-top:18px">📅 Scheduled rides</h3>${sched.map((s) => `<div class="card"><div class="row"><div><b>${esc(fmtAt(s.scheduledAt))}</b><div class="small muted">${esc(s.stops[0].label.split(',')[0])} → ${esc(s.stops[s.stops.length - 1].label.split(',')[0])}</div><div class="small muted">${(VEH[s.vehicleType] || {}).icon || ''} ${esc((VEH[s.vehicleType] || {}).label || s.vehicleType)} · about ${inr(s.fare)} · driver is assigned about 5 min before</div></div><button class="schx" data-id="${s.id}" style="width:auto">Cancel</button></div></div>`).join('')}` : ''}
     <h3 style="margin-top:18px">${P.recents.length ? 'Recent & saved places' : 'No saved places yet'}</h3>
     ${P.recents.map((p, i) => `<div class="place" data-i="${i}"><div class="pi">🕘</div><div><b>${esc(p.label.split(',')[0])}</b><div class="small muted">${esc(p.label)}</div></div></div>`).join('')}
     <p class="small muted" style="margin-top:14px">Your trips will appear here after you ride.</p></div>${pNav('home')}`;
   bindPNav();
   $('#wh').onclick = () => passengerWhere();
   $('#ai').onclick = () => openAssistant();
+  ROOT.querySelectorAll('.schx').forEach((b) => b.onclick = async () => { try { await api('/rides/' + b.dataset.id + '/cancel', 'POST'); toast('Scheduled ride cancelled'); } catch (e) { toast(e.message); } passengerHome(); });
   ROOT.querySelectorAll('.place').forEach((el) => el.onclick = () => { const p = P.recents[+el.dataset.i]; P.stops[P.stops.length - 1] = { ...p }; passengerWhere(); });
   if (!P.cur) { P.cur = await locate(); const l = $('#loc'); if (l) l.textContent = P.cur ? P.cur.label : 'Location unavailable — set pickup manually'; }
 }
@@ -322,14 +325,19 @@ function renderVehicles() {
     ${Object.entries(q.fares).map(([k, v]) => `<div class="vopt ${P.vtype === k ? 'sel' : ''}" data-v="${k}"><span class="ic">${v.icon}</span><div class="g"><b>${v.label}</b><div class="small muted">${v.seats} seat${v.seats > 1 ? 's' : ''} · ${v.eta}</div></div><span class="price">${pd ? `<s class="muted small">${inr(v.fare)}</s> ` : ''}${inr(fareOf(v))}</span></div>`).join('')}
     ${q.pool ? `<div class="vopt ${P.pool ? 'sel' : ''}" id="pool"><span class="ic">👥</span><div class="g"><b>Go Easy Pool · save ${q.pool.discountPct}%</b><div class="small muted">Share with ${esc(q.pool.rider.name)} ${q.pool.rider.avatar} · ${q.pool.overlapPct}% same route (demo co-rider) · ${inr(Math.round(sel.fare * (1 - q.pool.discountPct / 100)))} instead of ${inr(sel.fare)} for ${esc(sel.label)}</div></div><span class="price">${P.pool ? '✔ On' : 'Tap'}</span></div>` : `<div class="vopt" style="opacity:.6;cursor:default"><span class="ic">👥</span><div class="g"><b>Go Easy Pool</b><div class="small muted">Not available for this short trip. Pooling needs a route of 1 km or more.</div></div></div>`}
     <div class="seg"><button data-p="cash" class="${P.payment === 'cash' ? 'on' : ''}">💵 Cash</button><button data-p="online" class="${P.payment === 'online' ? 'on' : ''}">📱 Online (QR)</button></div>
-    <button class="btn" id="book">Book ${esc(sel.label)} · ${inr(fareOf(sel))}${pd ? ' (pool)' : ''}</button>${q.source === 'estimate' ? '<p class="small muted">Road routing unavailable — distance estimated.</p>' : ''}`;
+    <button class="btn" id="book">${P.sched ? 'Schedule' : 'Book'} ${esc(sel.label)} · ${inr(fareOf(sel))}${pd ? ' (pool)' : ''}${P.sched ? ' · ' + esc(fmtAt(P.sched)) : ''}</button>${q.source === 'estimate' ? '<p class="small muted">Road routing unavailable — distance estimated.</p>' : ''}`;
   ROOT.querySelectorAll('.vopt[data-v]').forEach((v) => v.onclick = () => { P.vtype = v.dataset.v; renderVehicles(); });
   ROOT.querySelectorAll('[data-p]').forEach((b) => b.onclick = () => { P.payment = b.dataset.p; renderVehicles(); });
   const pl = $('#pool'); if (pl) pl.onclick = () => { P.pool = !P.pool; renderVehicles(); };
   const sgu = $('#sgu'); if (sgu) { sgu.onclick = () => { P.stops[0] = { label: sg.label + ' (suggested pickup)', lat: sg.lat, lng: sg.lng }; P.suggKey = sg.lat.toFixed(4) + ',' + sg.lng.toFixed(4); P.sugg = null; passengerVehicles(); }; $('#sgk').onclick = () => { P.sugg = null; renderVehicles(); }; }
   $('#book').onclick = async () => {
     $('#book').disabled = true;
-    try { ride = (await api('/rides', 'POST', { stops: P.stops, vehicleType: P.vtype, payment: P.payment, pool: !!(P.pool && q.pool) })).ride; P.pool = false; P.suggKey = null; P.stops = [{ label: '', lat: null, lng: null }, { label: '', lat: null, lng: null }]; P.cur && (P.stops[0] = { ...P.cur }); passengerRide(); }
+    try {
+      const nr = (await api('/rides', 'POST', { stops: P.stops, vehicleType: P.vtype, payment: P.payment, pool: !!(P.pool && q.pool && !P.sched), scheduledAt: P.sched || undefined })).ride, sch = nr.status === 'scheduled';
+      P.pool = false; P.suggKey = null; P.sched = null; P.stops = [{ label: '', lat: null, lng: null }, { label: '', lat: null, lng: null }]; P.cur && (P.stops[0] = { ...P.cur });
+      if (sch) { toast('📅 Scheduled for ' + fmtAt(nr.scheduledAt)); return passengerHome(); }
+      ride = nr; passengerRide();
+    }
     catch (e) { toast(e.message); $('#book').disabled = false; }
   };
 }
@@ -492,13 +500,22 @@ function openAssistant() {
   $('#asend').onclick = () => aiSend($('#atx').value);
   $('#atx').onkeydown = (e) => { if (e.key === 'Enter') aiSend($('#atx').value); };
   $('#amic').onclick = () => {
-    if (!SpeechRec) return toast('Voice input is not supported in this browser. Try Chrome, or type instead.');
-    const rec = new SpeechRec(); rec.lang = { en: 'en-IN', hi: 'hi-IN', kn: 'kn-IN' }[AI.lang]; rec.interimResults = false;
-    $('#amic').textContent = '🔴'; rec.onresult = (e) => { const t = e.results[0][0].transcript; $('#atx').value = t; aiSend(t, true); };
-    rec.onerror = () => toast('Could not hear you. Please try again or type.'); rec.onend = () => { const m = $('#amic'); if (m) m.textContent = '🎤'; };
-    try { rec.start(); } catch {}
+    if (!SpeechRec) return toast('Voice input needs Chrome, Edge or Safari. Please type instead.');
+    if (AI.rec) { try { AI.rec.stop(); } catch {} return; }
+    const rec = AI.rec = new SpeechRec(); let heard = '', failed = false;
+    rec.lang = { en: 'en-IN', hi: 'hi-IN', kn: 'kn-IN' }[AI.lang]; rec.interimResults = true; rec.continuous = false;
+    rec.onstart = () => { const m = $('#amic'); if (m) m.textContent = '🔴'; const x = $('#atx'); if (x) x.placeholder = 'Listening… speak now'; };
+    rec.onresult = (e) => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; heard = t; const x = $('#atx'); if (x) x.value = t; };
+    rec.onerror = (e) => { failed = true; toast(voiceHelp(e.error)); };
+    rec.onend = () => { AI.rec = null; const m = $('#amic'), x = $('#atx'); if (m) m.textContent = '🎤'; if (x) x.placeholder = 'Type here…'; if (heard.trim() && !failed) aiSend(heard, true); else if (!failed) toast("I didn't hear anything. Tap the mic and try again."); };
+    try { rec.start(); } catch (e) { AI.rec = null; toast('Could not start the microphone: ' + e.message); }
   };
 }
+function voiceHelp(code) {
+  return { 'not-allowed': 'The microphone is blocked. Allow it for this site (lock icon in the address bar) and try again.', 'service-not-allowed': 'The microphone is blocked. Allow it for this site (lock icon in the address bar) and try again.',
+    'no-speech': "I didn't hear anything. Tap the mic and try again.", 'audio-capture': 'No microphone was found on this device.', network: 'Voice needs an internet connection to the speech service. Check your connection or type instead.', aborted: 'Listening stopped.' }[code] || 'Voice input failed (' + code + '). Please type instead.';
+}
+const fmtAt = (ts) => new Date(ts).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 function aiBubble(cls, html) { const c = $('#achat'); if (!c) return null; const d = document.createElement('div'); d.className = 'abub ' + cls; d.innerHTML = html; c.appendChild(d); c.scrollTop = c.scrollHeight; return d; }
 async function aiSend(text, spoken) {
   text = (text || '').trim(); if (!text) return;
@@ -510,14 +527,27 @@ async function aiSend(text, spoken) {
     if (r.intent === 'book' && r.drop) {
       const w2 = aiBubble('ai', '<span class="muted">Finding the places…</span>');
       const ref = P.cur || { lat: DEFAULT_CENTER[0], lng: DEFAULT_CENTER[1] };
-      let pick = r.pickup && r.pickup !== 'current' ? (await geocode(r.pickup, ref))[0] : (P.cur ? { ...P.cur } : null);
+      const named = r.pickup && r.pickup !== 'current';
+      const [pk, dr] = await Promise.all([named ? geocode(r.pickup, ref) : null, geocode(r.drop, ref)]);
+      let pick = named ? pk[0] : (P.cur ? { ...P.cur } : null);
       if (!pick && P.cur) pick = { ...P.cur };
-      const drop = (await geocode(r.drop, pick || ref))[0];
+      let drop = dr[0];
+      if (pick && dr.length) drop = dr.slice().sort((a, b) => haversine(pick, a) - haversine(pick, b))[0]; // nearest match to the pickup
       if (!pick) { w2.textContent = 'I need your pickup spot. Turn on live location or tell me where to start.'; return; }
       if (!drop) { w2.textContent = `I couldn't find “${r.drop}”. Try a nearby landmark, or use Where to? and Choose on map.`; return; }
-      const vt = r.vehicle || P.vtype || 'auto', vl = (VEH[vt] || {}).label || vt;
-      w2.innerHTML = `<b>${esc(vl)}</b><br>📍 ${esc(pick.label)}<br>🏁 ${esc(drop.label)}${r.when ? `<br><span class="small muted">You said “${esc(r.when)}”. Scheduled rides aren't available yet, so I'll book for now.</span>` : ''}<br><button class="btn" id="abook" style="margin-top:8px">See fare & book</button>`;
-      $('#abook').onclick = () => { P.stops = [{ label: pick.label, lat: pick.lat, lng: pick.lng }, { label: drop.label, lat: drop.lat, lng: drop.lng }]; P.vtype = vt; closeOverlay(); passengerVehicles(); };
+      if (r.when && !r.at) { w2.textContent = `I couldn't understand the time “${r.when}”. Try “6 pm” or “tomorrow 7 am”.`; return; }
+      const stops = [{ label: pick.label, lat: pick.lat, lng: pick.lng }, { label: drop.label, lat: drop.lat, lng: drop.lng }];
+      const resetStops = () => { P.pool = false; P.suggKey = null; P.sched = null; P.stops = [{ label: '', lat: null, lng: null }, { label: '', lat: null, lng: null }]; P.cur && (P.stops[0] = { ...P.cur }); };
+      if (!r.vehicle) { // no vehicle named: go straight to the vehicle list (no extra button)
+        P.stops = stops; P.sched = r.at || null; w2.textContent = 'Which vehicle would you like? Opening the list…'; closeOverlay(); return passengerVehicles();
+      }
+      const vt = r.vehicle, vl = (VEH[vt] || {}).label || vt;
+      w2.innerHTML = `Booking <b>${esc(vl)}</b>${r.at ? ' for <b>' + esc(fmtAt(r.at)) + '</b>' : ''}…<br><span class="small muted">📍 ${esc(pick.label)}<br>🏁 ${esc(drop.label)}</span>`;
+      try {
+        const res = await api('/rides', 'POST', { stops, vehicleType: vt, payment: P.payment || 'cash', scheduledAt: r.at || undefined });
+        closeOverlay(); resetStops();
+        if (res.ride.status === 'scheduled') { toast('📅 ' + vl + ' scheduled for ' + fmtAt(res.ride.scheduledAt)); passengerHome(); } else { ride = res.ride; passengerRide(); }
+      } catch (e) { w2.textContent = e.message; }
     }
   } catch (e) { wait.textContent = e.message; }
 }
